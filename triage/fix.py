@@ -1,0 +1,394 @@
+"""Stage 3: an LLM agent proposes a fix per root-cause cluster and the fix is
+accepted only if simulation agrees.
+
+For each cluster from triage.json the model gets the stage 0-2 evidence
+(culprit diff, ranked hunks, first diverging signals, the failing log) and the
+source at HEAD, and returns a root-cause statement plus search/replace edits.
+The edits are applied to a copy of HEAD and the whole nightly is rerun:
+
+  accept  = every failure in the cluster now passes, and every other job has
+            the same pass/fail result as at HEAD
+  reject  = anything else; the model gets the compile error or failing jobs
+            back and may try again (MAX_ATTEMPTS)
+
+Edits are confined to rtl/ for RTL clusters and tb/ for testbench clusters, so
+an RTL bug cannot be "fixed" by weakening a checker. Requiring unrelated
+failures to keep failing guards against a testbench fix that stops checking.
+
+Models are tried in tiers (--tiers, cheapest first). A tier gets MAX_ATTEMPTS
+tries at a cluster; if the gate still rejects, the cluster escalates to the
+next tier with a fresh conversation. A tier is either "claude" (the Claude API;
+sends the design source off the machine, needs `ant auth login` or
+ANTHROPIC_API_KEY) or the name of a model served by a local Ollama
+(OLLAMA_HOST, default 127.0.0.1:11434; nothing leaves the machine).
+
+    python3 fix.py --tiers qwen3.5:9b,claude     # local first, escalate
+    python3 fix.py --tiers qwen3.5:9b            # frontier-off drill
+"""
+import argparse, contextlib, difflib, json, os, re, shutil, subprocess, sys, threading, time, urllib.error, urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from typing import List, Literal
+
+import anthropic
+from pydantic import BaseModel
+
+import regress, sim
+
+MODEL = "claude-opus-5-5"
+OLLAMA = "http://" + os.environ.get("OLLAMA_HOST", "127.0.0.1:11434").removeprefix("http://")
+LOCAL_CTX = int(os.environ.get("LOCAL_CTX", 16384))   # context window requested from Ollama
+LOCAL_MAX_OUT = int(os.environ.get("LOCAL_MAX_OUT", 8192))      # output cap (includes thinking tokens): small models can run away inside a JSON string
+LOCAL_IDLE = int(os.environ.get("LOCAL_IDLE", 300))       # seconds without a streamed chunk (covers model load and prompt read)
+LOCAL_TIMEOUT = int(os.environ.get("LOCAL_TIMEOUT", 1200))  # seconds for one whole reply
+MAX_ATTEMPTS = 3
+REPORT = sim.BUILD / "report"
+FIXDIR = sim.BUILD / "fix"
+JOBS = [(t, s) for t in regress.TESTS for s in regress.SEEDS]
+
+
+class Edit(BaseModel):
+    file: str
+    old_text: str
+    new_text: str
+
+
+class Proposal(BaseModel):
+    root_cause: str
+    why_these_tests_fail: str
+    confidence: Literal["low", "medium", "high"]
+    edits: List[Edit]
+    review_notes: str
+
+
+SYSTEM = """You are the fix-proposal step of an automated regression triage pipeline for RTL \
+(Verilog) designs. Earlier, deterministic stages have already clustered a nightly's failures by \
+bisecting each one to its first-bad commit and compared waveforms between the last passing and \
+first failing run. You receive that evidence for one cluster, plus the current source at HEAD.
+
+Work out the root cause and propose a fix as exact search/replace edits against the HEAD source \
+shown. Each old_text must appear exactly once in its file, so include enough surrounding text to \
+be unique, and copy whitespace exactly.
+
+The edits are applied to a copy of HEAD and the full regression is rerun. A fix is accepted only \
+if every failing job in this cluster passes and no other job changes result, so a change that \
+hides the symptom or alters unrelated behaviour will be rejected and returned to you with the \
+simulator output.
+
+HEAD contains later commits and other, unrelated bugs that other clusters are handling; fix only \
+this cluster's cause. Where the culprit commit had a sound purpose (timing, area, cleanup), keep \
+that purpose and correct the mistake rather than reverting wholesale; if the purpose itself \
+conflicts with the intended behaviour, undo that part and say so in review_notes. A human engineer \
+reviews every accepted fix, so use review_notes for anything they should check that simulation \
+cannot show, such as timing or area impact."""
+
+
+def first_error(log):
+    m = re.search(r"^(?:ERROR|FATAL).*$", log, re.M)
+    return m.group(0) if m else "(no error line; did not reach TEST PASSED)"
+
+
+def evidence(n, c, head_dir):
+    allowed = "rtl" if c["category"] == "RTL" else "tb"
+    rep = c["repro"]
+    log = sim.run(c["culprit"], rep["test"], rep["seed"])
+    hunks = "\n".join(
+        f"  {k}. {h['file']}:{h['start']}-{h['end']}  {h['evidence'] or 'no waveform evidence'}"
+        for k, h in enumerate(c["hunks"], 1))
+    first = "\n".join(f"  {s['signal']} ({s['kind']}) at {s['time_ps'] / 1000:g} ns" for s in c["waves"]["first"])
+    files = sorted(p for p in head_dir.glob("rtl/*.v")) + ([head_dir / "tb" / "tb.v"] if allowed == "tb" else [])
+    src = "\n".join(f"<file path=\"{p.relative_to(head_dir)}\">\n{p.read_text()}</file>" for p in files)
+    return allowed, f"""Cluster {n}: {len(c['jobs'])} failing jobs, category {c['category']}.
+Tests affected (count of failing seeds): {json.dumps(c['tests'])}
+First-error signatures seen: {json.dumps(c['signatures'])}
+
+First-bad commit {c['culprit'][:8]} by {c['author']}: "{c['subject']}"
+<culprit_diff>
+{sim.git('show', '--format=', c['culprit'])}</culprit_diff>
+
+Waveform comparison, same test and seed on the parent commit (passes) and this commit (fails):
+{c['waves']['diverging']} of {c['waves']['compared']} DUT signals differ before the failure.
+{('Earliest to differ:' + chr(10) + first) if first else 'No DUT signal differs before the failure, so the design behaves identically and the checker changed.'}
+
+Changed hunks, ranked by how early the signal they drive diverges:
+{hunks}
+
+Shortest failing run ({rep['test']} seed {rep['seed']}) on the first-bad commit:
+<log>
+{log}</log>
+
+Source at HEAD. You may edit only files under {allowed}/.
+{src}"""
+
+
+def apply_and_run(n, attempt, proposal, allowed, head_dir):
+    """Returns (status dict or None, feedback text if rejected, unified diff)."""
+    d = FIXDIR / f"cluster{n}.try{attempt}"
+    shutil.rmtree(d, ignore_errors=True)
+    shutil.copytree(head_dir, d, ignore=shutil.ignore_patterns("sim.vvp"))
+    diff = []
+    for e in proposal.edits:
+        p = d / e.file
+        if not e.file.startswith(allowed + "/") or not p.is_file():
+            return None, f"Edit rejected: {e.file} is not an existing file under {allowed}/.", ""
+        text = p.read_text()
+        if text.count(e.old_text) != 1:
+            return None, (f"Edit rejected: old_text occurs {text.count(e.old_text)} times in {e.file} "
+                          f"(must be exactly once):\n{e.old_text}"), ""
+        new = text.replace(e.old_text, e.new_text)
+        p.write_text(new)
+        diff += difflib.unified_diff(text.splitlines(True), new.splitlines(True), f"a/{e.file}", f"b/{e.file}")
+    diff = "".join(diff)
+    if not proposal.edits:
+        return None, "No edits were proposed.", diff
+    srcs = sorted(str(p) for p in (d / "rtl").glob("*.v")) + [str(d / "tb" / "tb.v")]
+    cc = subprocess.run([sim.tool("iverilog"), "-g2012", "-s", "tb", "-o", str(d / "sim.vvp"), *srcs],
+                        capture_output=True, text=True)
+    if cc.returncode:
+        return None, f"The edited source does not compile:\n{cc.stderr}", diff
+    with ThreadPoolExecutor(8) as ex:
+        logs = list(ex.map(lambda ts: sim.run_vvp(d / "sim.vvp", *ts), JOBS))
+    return dict(zip(JOBS, logs)), None, diff
+
+
+def judge(cluster_jobs, head_pass, logs):
+    still = [j for j in cluster_jobs if not sim.passed(logs[j])]
+    changed = [j for j in JOBS if j not in cluster_jobs and sim.passed(logs[j]) != head_pass[j]]
+    if not still and not changed:
+        return None
+    lines = []
+    if still:
+        lines.append(f"{len(still)} of {len(cluster_jobs)} jobs in this cluster still fail, for example:")
+        lines += [f"  {t} seed {s}: {first_error(logs[(t, s)])}" for t, s in still[:5]]
+    if changed:
+        lines.append(f"{len(changed)} jobs outside this cluster changed result, for example:")
+        lines += [f"  {t} seed {s}: was {'pass' if head_pass[(t, s)] else 'fail'}, now "
+                  f"{'pass' if sim.passed(logs[(t, s)]) else 'fail: ' + first_error(logs[(t, s)])}"
+                  for t, s in changed[:5]]
+    return "\n".join(lines)
+
+
+SCHEMA = {
+    "type": "object", "additionalProperties": False,
+    "required": ["root_cause", "why_these_tests_fail", "confidence", "edits", "review_notes"],
+    "properties": {
+        "root_cause": {"type": "string"},
+        "why_these_tests_fail": {"type": "string"},
+        "confidence": {"type": "string", "enum": ["low", "medium", "high"]},
+        "edits": {"type": "array", "items": {
+            "type": "object", "additionalProperties": False, "required": ["file", "old_text", "new_text"],
+            "properties": {"file": {"type": "string"}, "old_text": {"type": "string"},
+                           "new_text": {"type": "string"}}}},
+        "review_notes": {"type": "string"},
+    },
+}
+
+
+LOCAL_LOCK = threading.Lock()
+
+
+class ModelError(Exception):
+    """The tier could not produce a usable proposal; the cluster escalates."""
+
+
+def ask_claude(messages):
+    """If the model declines, the request is rerun server-side on a fallback
+    model (fallbacks="default")."""
+    try:
+        resp = anthropic.Anthropic().beta.messages.create(
+            model=MODEL, max_tokens=16000, system=SYSTEM, messages=messages,
+            output_config={"effort": "high", "format": {"type": "json_schema", "schema": SCHEMA}},
+            betas=["server-side-fallback-2026-07-01"], extra_body={"fallbacks": "default"},
+        )
+    except anthropic.RateLimitError:
+        raise ModelError("rate limited after retries")
+    except anthropic.APIStatusError as e:
+        raise ModelError(f"API error {e.status_code}: {e.message}")
+    except anthropic.APIConnectionError:
+        raise ModelError("could not reach the API")
+    if resp.stop_reason == "refusal":
+        raise ModelError("the model declined this request")
+    if resp.stop_reason != "end_turn":
+        raise ModelError(f"no usable proposal (stop_reason={resp.stop_reason})")
+    text = next(b.text for b in resp.content if b.type == "text")
+    return text, resp.content, resp.usage.input_tokens, resp.usage.output_tokens
+
+
+def ask_ollama(tier, messages):
+    """Local model through Ollama, output constrained to SCHEMA by the decoder.
+
+    A tier is a model name, optionally `model@host:port` to use a server other than OLLAMA_HOST.
+    The reply is streamed so a stalled server is noticed: the request is abandoned if no chunk
+    arrives for LOCAL_IDLE seconds or the whole reply takes longer than LOCAL_TIMEOUT.
+    """
+    model, _, host = tier.partition("@")
+    base = "http://" + host if host else OLLAMA
+    body = json.dumps({"model": model, "stream": True, "format": SCHEMA,
+                       "messages": [{"role": "system", "content": SYSTEM}] + messages,
+                       "options": {"temperature": 0, "num_ctx": LOCAL_CTX, "num_predict": LOCAL_MAX_OUT}}).encode()
+    req = urllib.request.Request(base + "/api/chat", body, {"Content-Type": "application/json"})
+    deadline, text, data = time.time() + LOCAL_TIMEOUT, [], {}
+    try:
+        with urllib.request.urlopen(req, timeout=LOCAL_IDLE) as r:
+            for line in r:
+                data = json.loads(line)
+                if data.get("error"):
+                    raise ModelError(f"Ollama error: {data['error'][:200]}")
+                text.append(data.get("message", {}).get("content", ""))
+                if data.get("done"):
+                    break
+                if time.time() > deadline:
+                    raise ModelError(f"no complete reply within {LOCAL_TIMEOUT} s")
+            else:
+                raise ModelError("Ollama closed the stream before finishing")
+    except urllib.error.HTTPError as e:
+        raise ModelError(f"Ollama error {e.code}: {e.read().decode(errors='replace')[:200]}")
+    except TimeoutError:
+        raise ModelError(f"Ollama at {base} sent nothing for {LOCAL_IDLE} s")
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        raise ModelError(f"could not reach Ollama at {base}: {e}")
+    if data.get("done_reason") == "length":
+        raise ModelError(f"output hit the {LOCAL_MAX_OUT}-token cap without finishing")
+    text = "".join(text)
+    return text, text, data.get("prompt_eval_count", 0), data.get("eval_count", 0)
+
+
+def ask_replay(tier, messages):
+    """Scripted tier for testing the loop without a model: `replay:<file>` holds a JSON list of
+    proposals and returns the next one on each turn of the conversation."""
+    script = json.loads(open(tier.partition(":")[2]).read())
+    turn = len(messages) // 2
+    if turn >= len(script):
+        raise ModelError("replay script exhausted")
+    text = json.dumps(script[turn])
+    return text, text, 0, 0
+
+
+def ask(tier, messages):
+    """One model turn. Returns (Proposal, assistant content for the history, tokens in, tokens out)."""
+    call = ask_claude if tier == "claude" else ask_replay if tier.startswith("replay:") else ask_ollama
+    text, reply, tin, tout = call(messages) if tier == "claude" else call(tier, messages)
+    try:
+        return Proposal.model_validate_json(text), reply, tin, tout
+    except ValueError:
+        raise ModelError("output did not match the proposal schema")
+
+
+def fix_cluster(tiers, n, c, head_dir, head_pass):
+    allowed, prompt = evidence(n, c, head_dir)
+    cluster_jobs = [tuple(j) for j in c["jobs"]]
+    out = dict(n=n, culprit=c["culprit"], subject=c["subject"], category=c["category"],
+               jobs=len(cluster_jobs), accepted=False, tier=None, attempts=[], errors=[],
+               usage={t: dict(tokens_in=0, tokens_out=0, seconds=0.0) for t in tiers})
+    for tier in tiers:
+        messages = [{"role": "user", "content": prompt}]
+        for _ in range(MAX_ATTEMPTS):
+            # A local server answers one request at a time; take the lock before starting
+            # the clock so the reported model time excludes time spent queued behind other clusters.
+            with (LOCAL_LOCK if "replay:" not in tier and tier != "claude" else contextlib.nullcontext()):
+                t0 = time.time()
+                try:
+                    prop, reply, tin, tout = ask(tier, messages)
+                except ModelError as e:
+                    out["errors"].append(f"{tier}: {e}")
+                    out["usage"][tier]["seconds"] += time.time() - t0
+                    break
+                u = out["usage"][tier]
+                u["tokens_in"] += tin; u["tokens_out"] += tout; u["seconds"] += time.time() - t0
+            k = len(out["attempts"]) + 1
+            logs, feedback, diff = apply_and_run(n, k, prop, allowed, head_dir)
+            if logs is not None:
+                feedback = judge(cluster_jobs, head_pass, logs)
+            out["attempts"].append(dict(tier=tier, proposal=prop.model_dump(), diff=diff, rejected_because=feedback))
+            if feedback is None:
+                out["accepted"], out["tier"] = True, tier
+                return out
+            messages += [{"role": "assistant", "content": reply},
+                         {"role": "user", "content": "That fix was rejected by simulation.\n\n" + feedback +
+                          "\n\nPropose a corrected fix as a full set of edits against the original HEAD source."}]
+    return out
+
+
+def combined(results, head_dir):
+    """Apply every accepted fix to one copy of HEAD and rerun the nightly."""
+    d = FIXDIR / "combined"
+    shutil.rmtree(d, ignore_errors=True)
+    shutil.copytree(head_dir, d, ignore=shutil.ignore_patterns("sim.vvp"))
+    for r in results:
+        if r["accepted"]:
+            for e in r["attempts"][-1]["proposal"]["edits"]:
+                p = d / e["file"]
+                text = p.read_text()
+                if text.count(e["old_text"]) != 1:
+                    return None
+                p.write_text(text.replace(e["old_text"], e["new_text"]))
+    vvp = sim.compile_dir(d)
+    with ThreadPoolExecutor(8) as ex:
+        return sum(not sim.passed(l) for l in ex.map(lambda ts: sim.run_vvp(vvp, *ts), JOBS))
+
+
+def render(results, left, head_fail, tiers):
+    L = ["# Stage 3: fix candidates", "",
+         f"{sum(r['accepted'] for r in results)} of {len(results)} clusters have a fix that passed simulation. "
+         + (f"With all accepted fixes applied together, {left} of {len(JOBS)} jobs fail "
+            f"(was {head_fail} at HEAD, farm failures excluded)." if left is not None
+            else "The accepted fixes could not be applied together."),
+         "", "Every fix below is a candidate for human review, not a merge.", "",
+         "| Tier | Model | Clusters tried | Fixes accepted | Attempts | Tokens in / out | Model time |",
+         "|---|---|---|---|---|---|---|"]
+    for k, t in enumerate(tiers, 1):
+        tried = [r for r in results if any(a["tier"] == t for a in r["attempts"]) or any(e.startswith(t + ":") for e in r["errors"])]
+        L.append(f"| {k} | {MODEL if t == 'claude' else t} ({'Claude API' if t == 'claude' else 'local'}) | {len(tried)} | "
+                 f"{sum(r['tier'] == t for r in results)} | {sum(a['tier'] == t for r in results for a in r['attempts'])} | "
+                 f"{sum(r['usage'][t]['tokens_in'] for r in results)} / {sum(r['usage'][t]['tokens_out'] for r in results)} | "
+                 f"{sum(r['usage'][t]['seconds'] for r in results):.0f} s |")
+    L.append("")
+    for r in results:
+        L += [f"## #{r['n']} `{r['culprit'][:8]}` {r['subject']}", ""]
+        for e in r["errors"]:
+            L.append(f"- Tier error: {e}")
+        if not r["attempts"]:
+            L += ["- No proposal from any tier.", ""]
+            continue
+        a = r["attempts"][-1]
+        p = a["proposal"]
+        verdict = (f"accepted from {r['tier']} on attempt {len(r['attempts'])} overall: all {r['jobs']} cluster "
+                   "failures pass, no other job changed result" if r["accepted"] else
+                   f"not accepted after {len(r['attempts'])} attempt(s) across {len(tiers)} tier(s)")
+        L += [f"- Result: {verdict}", f"- Root cause: {p['root_cause']}",
+              f"- Why these tests fail: {p['why_these_tests_fail']}",
+              f"- Model confidence: {p['confidence']}", f"- For the reviewer: {p['review_notes']}", "",
+              "```diff", a["diff"].rstrip(), "```", ""]
+        for k, a in enumerate(r["attempts"][:-1] if r["accepted"] else r["attempts"], 1):
+            L += [f"Attempt {k} ({a['tier']}) was rejected:", "", "```", a["rejected_because"], "```", ""]
+    return "\n".join(L)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--tiers", default="claude", help="comma-separated, cheapest first; 'claude' or an Ollama model name")
+    ap.add_argument("--tag", default="", help="suffix for the output files, so runs with different tiers can sit side by side")
+    args = ap.parse_args()
+    tiers = args.tiers.split(",")
+    global FIXDIR
+    tag = "." + args.tag if args.tag else ""
+    FIXDIR = sim.BUILD / ("fix" + tag)
+    tri = json.loads((REPORT / "triage.json").read_text())
+    head_dir = sim.snapshot(tri["head"])
+    with ThreadPoolExecutor(8) as ex:
+        head_pass = dict(zip(JOBS, ex.map(lambda ts: sim.passed(sim.run(tri["head"], *ts)), JOBS)))
+    clusters = [(n, c) for n, c in enumerate(tri["clusters"], 1) if c["culprit"]]
+    with ThreadPoolExecutor(len(clusters)) as ex:
+        results = list(ex.map(lambda nc: fix_cluster(tiers, *nc, head_dir, head_pass), clusters))
+    left = combined(results, head_dir)
+    (REPORT / f"fixes{tag}.json").write_text(json.dumps(dict(tiers=tiers, results=results), indent=1))
+    for r in results:
+        if r["accepted"]:
+            (REPORT / f"fix_cluster{r['n']}{tag}.patch").write_text(r["attempts"][-1]["diff"])
+    text = render(results, left, sum(not v for v in head_pass.values()), tiers)
+    (REPORT / f"fixes{tag}.md").write_text(text)
+    print(text)
+    return 0 if all(r["accepted"] for r in results) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

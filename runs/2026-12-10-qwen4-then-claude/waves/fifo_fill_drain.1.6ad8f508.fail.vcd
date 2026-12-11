@@ -1,0 +1,419 @@
+$date
+	Sun Dec  6 19:43:21 2026
+$end
+$version
+	Icarus Verilog
+$end
+$timescale
+	1ps
+$end
+$scope module tb $end
+$scope module dut $end
+$var wire 1 ! clear $end
+$var wire 1 " clk $end
+$var wire 1 # drain $end
+$var wire 8 $ in_a [7:0] $end
+$var wire 8 % in_b [7:0] $end
+$var wire 1 & in_valid $end
+$var wire 1 ' mac_en $end
+$var wire 4 ( req [3:0] $end
+$var wire 1 ) rst $end
+$var wire 1 * out_valid $end
+$var wire 1 + out_sat $end
+$var wire 18 , out_acc [17:0] $end
+$var wire 1 - in_ready $end
+$var wire 4 . gnt [3:0] $end
+$var wire 1 / full $end
+$var wire 16 0 fifo_dout [15:0] $end
+$var wire 1 1 empty $end
+$var wire 4 2 count [3:0] $end
+$scope module u_arb $end
+$var wire 1 " clk $end
+$var wire 4 3 req [3:0] $end
+$var wire 1 ) rst $end
+$var reg 1 4 found $end
+$var reg 4 5 gnt [3:0] $end
+$var reg 2 6 idx [1:0] $end
+$var reg 2 7 last [1:0] $end
+$var integer 32 8 i [31:0] $end
+$upscope $end
+$scope module u_fifo $end
+$var wire 1 " clk $end
+$var wire 16 9 din [15:0] $end
+$var wire 1 : do_pop $end
+$var wire 1 ; do_push $end
+$var wire 16 < dout [15:0] $end
+$var wire 1 ' pop $end
+$var wire 1 & push $end
+$var wire 1 ) rst $end
+$var wire 3 = raddr [2:0] $end
+$var wire 1 / full $end
+$var wire 1 1 empty $end
+$var parameter 32 > AW $end
+$var parameter 32 ? DEPTH $end
+$var parameter 32 @ W $end
+$var reg 4 A count [3:0] $end
+$var reg 1 / full_r $end
+$var reg 3 B rptr [2:0] $end
+$var reg 3 C wptr [2:0] $end
+$upscope $end
+$scope module u_mac $end
+$var wire 8 D a [7:0] $end
+$var wire 8 E b [7:0] $end
+$var wire 1 ! clear $end
+$var wire 1 " clk $end
+$var wire 1 ' en $end
+$var wire 1 F ovf_neg $end
+$var wire 1 G ovf_pos $end
+$var wire 1 ) rst $end
+$var wire 19 H sum [18:0] $end
+$var wire 16 I prod [15:0] $end
+$var parameter 32 J AW $end
+$var parameter 18 K MAXV $end
+$var parameter 18 L MINV $end
+$var reg 18 M acc [17:0] $end
+$var reg 1 + sat $end
+$var reg 1 * valid $end
+$upscope $end
+$upscope $end
+$upscope $end
+$enddefinitions $end
+$comment Show the parameter values. $end
+$dumpall
+b100000000000000000 L
+b11111111111111111 K
+b10010 J
+b10000 @
+b1000 ?
+b11 >
+$end
+#0
+$dumpvars
+bx M
+bx I
+bx H
+xG
+xF
+bx E
+bx D
+bx C
+bx B
+bx A
+bx =
+bx <
+0;
+0:
+b0 9
+bx 8
+bx 7
+bx 6
+bx 5
+x4
+b0 3
+bx 2
+x1
+bx 0
+x/
+bx .
+x-
+bx ,
+x+
+x*
+1)
+b0 (
+0'
+0&
+b0 %
+b0 $
+0#
+0"
+0!
+$end
+#5000
+11
+1-
+0/
+b0 2
+b0 A
+b0 =
+b0 B
+b0 C
+0+
+b0 ,
+b0 M
+0*
+b11 7
+b0 .
+b0 5
+1"
+#10000
+0"
+#15000
+1"
+#20000
+0"
+#25000
+1"
+#30000
+0)
+0"
+#35000
+b11 6
+b101 8
+04
+1"
+#40000
+1;
+b101111010111111 9
+1&
+b10111111 %
+b1011110 $
+0"
+#45000
+0G
+0F
+01
+b1111110100000100010 H
+b1110100000100010 I
+b10111111 E
+b1011110 D
+b1 2
+b1 A
+b1 C
+b101111010111111 0
+b101111010111111 <
+b11 6
+b101 8
+1"
+#50000
+b10111110111 9
+b11110111 %
+b101 $
+1&
+0"
+#55000
+b10 2
+b10 A
+b10 C
+b11 6
+b101 8
+1"
+#60000
+b1011000011000100 9
+b11000100 %
+b10110000 $
+1&
+0"
+#65000
+b11 2
+b11 A
+b11 C
+b11 6
+b101 8
+1"
+#70000
+b10001101101100 9
+b1101100 %
+b100011 $
+1&
+0"
+#75000
+b100 2
+b100 A
+b100 C
+b11 6
+b101 8
+1"
+#80000
+b10110111111 9
+b10111111 %
+b101 $
+1&
+0"
+#85000
+b101 2
+b101 A
+b101 C
+b11 6
+b101 8
+1"
+#90000
+b101101000011000 9
+b11000 %
+b1011010 $
+1&
+0"
+#95000
+b110 2
+b110 A
+b110 C
+b11 6
+b101 8
+1"
+#100000
+b10110101010011 9
+b1010011 %
+b101101 $
+1&
+0"
+#105000
+b111 2
+b111 A
+b111 C
+b11 6
+b101 8
+1"
+#110000
+b10111001111101 9
+b1111101 %
+b101110 $
+1&
+0"
+#115000
+b1000 2
+b1000 A
+b0 C
+b11 6
+b101 8
+1"
+#120000
+b100111110000111 9
+b10000111 %
+b1001111 $
+1&
+0"
+#125000
+0;
+b10000111 E
+b1111101101010101001 H
+b1101101010101001 I
+b1001111 D
+0-
+1/
+b1001 2
+b1001 A
+b1 C
+b100111110000111 0
+b100111110000111 <
+b11 6
+b101 8
+1"
+#130000
+b1110101000111010 9
+b111010 %
+b11101010 $
+1&
+0"
+#135000
+1;
+1-
+0/
+b11 6
+b101 8
+1"
+#140000
+0"
+#145000
+b1010 2
+b1010 A
+b10 C
+b11 6
+b101 8
+1"
+#150000
+b1111011110111010 9
+b10111010 %
+b11110111 $
+1&
+0"
+#155000
+b1011 2
+b1011 A
+b11 C
+b11 6
+b101 8
+1"
+#160000
+b1110111011000101 9
+b11000101 %
+b11101110 $
+1&
+0"
+#165000
+b1100 2
+b1100 A
+b100 C
+b11 6
+b101 8
+1"
+#170000
+b1110110011001111 9
+b11001111 %
+b11101100 $
+1&
+0"
+#175000
+b1101 2
+b1101 A
+b101 C
+b11 6
+b101 8
+1"
+#180000
+b1111111010100110 9
+b10100110 %
+b11111110 $
+1&
+0"
+#185000
+b1110 2
+b1110 A
+b110 C
+b11 6
+b101 8
+1"
+#190000
+1:
+1'
+0;
+1#
+0&
+0"
+#195000
+b111010 E
+b1111101100000100 I
+b11101010 D
+b1110101000111010 0
+b1110101000111010 <
+1*
+b1111101010110101101 H
+b111101101010101001 ,
+b111101101010101001 M
+b1101 2
+b1101 A
+b1 =
+b1 B
+b11 6
+b101 8
+1"
+#200000
+0"
+#205000
+b10111010 E
+b1001110110 I
+b11110111 D
+b1111011110111010 0
+b1111011110111010 <
+b1100 2
+b1100 A
+b10 =
+b10 B
+b1111101100000100011 H
+b111101010110101101 ,
+b111101010110101101 M
+1*
+b11 6
+b101 8
+1"
+#210000
+0"

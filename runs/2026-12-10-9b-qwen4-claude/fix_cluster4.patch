@@ -1,0 +1,13 @@
+--- a/tb/tb.v
++++ b/tb/tb.v
+@@ -78,8 +78,9 @@
+       $display("ERROR @ %0t [SCB] dut consumed an item that was never pushed", $time);
+       bump;
+     end
+-    if (clear && !dut.mac_en) begin
++    if (clear) begin
+       exp_acc = 0; exp_sat = 0;
++      if (dut.mac_en) qh = qh + 1;        // item consumed and dropped: clear wins
+     end else if (dut.mac_en) begin
+       {ra, rb} = q[qh % 16384];
+       qh = qh + 1;

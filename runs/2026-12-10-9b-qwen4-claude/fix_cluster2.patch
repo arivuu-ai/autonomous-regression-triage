@@ -1,0 +1,11 @@
+--- a/rtl/arb.v
++++ b/rtl/arb.v
+@@ -21,7 +21,7 @@
+         idx = last + i[1:0];
+         if (!found && req[idx]) begin
+           gnt[idx] <= 1'b1;
+-          if (idx != 2'd3) last <= idx;
++          last <= idx;
+           found     = 1'b1;
+         end
+       end

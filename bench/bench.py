@@ -1,0 +1,320 @@
+"""Fix benchmark: one seeded bug per commit history, each run through the same
+pipeline (nightly -> triage -> fix proposal -> gate), one model at a time.
+
+    python3 bench/bench.py build                 # build and validate every scenario
+    python3 bench/bench.py run --tier claude     # one model against every scenario
+    python3 bench/bench.py run --tier qwen4:35b-a3b --tag qwen4
+    python3 bench/bench.py report                # bench/build/report.md
+
+build checks, per scenario, that triage blames the seeded commit, that the
+reference fix passes the gate, and whether a plain `git revert` would.
+
+run scores each accepted fix a second time on things the gate never saw:
+held-out seeds, and for testbench fixes whether the repaired testbench still
+catches known RTL bugs (a checker "fixed" by weakening it does not).
+"""
+import argparse, json, os, shutil, subprocess, sys, tempfile, time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+OUT = HERE / "build"
+sys.path[:0] = [str(HERE), str(ROOT / "triage")]
+import scenarios as S
+
+SEEDS = 10                      # gate seeds 1..SEEDS
+HELD_OUT = range(101, 111)      # never shown to the gate
+BY_ID = {s["id"]: s for s in S.SCENARIOS}
+
+
+def env_for(sid):
+    return dict(os.environ, TRIAGE_BUILD=str(OUT / sid), TRIAGE_SEEDS=str(SEEDS),
+                PATH=f"{ROOT / '.tools' / 'bin'}:{os.environ['PATH']}")
+
+
+def stage(sid, *argv, check=True):
+    r = subprocess.run([sys.executable, *argv], env=env_for(sid), cwd=ROOT / "triage", capture_output=True, text=True)
+    if check and r.returncode:
+        raise RuntimeError(f"{sid}: {' '.join(map(str, argv))} failed:\n{r.stdout[-2000:]}\n{r.stderr[-2000:]}")
+    return r
+
+
+# ------------------------------------------------------------------- build
+def applies(tree, commits):
+    import history
+    d = Path(tempfile.mkdtemp())
+    try:
+        shutil.copytree(tree, d / "t")
+        for c in commits:
+            history.apply_patches(d / "t", c["patches"])
+        return True
+    except AssertionError:
+        return False
+    finally:
+        shutil.rmtree(d)
+
+
+def ref_fix(sc):
+    """Reference fix as patches against HEAD: explicit, or the culprit's simple patches reversed."""
+    return sc.get("fix") or [(f, new, old) for f, old, new in reversed(sc["patches"])]
+
+
+def plan(sc, n):
+    """pre, two benign commits, the culprit, post, two benign commits. Benign
+    commits are picked round-robin and skipped if they would collide."""
+    pre = [dict(c, before_good=True, kind="pre") for c in sc.get("pre", [])]
+    bug = dict(subject=sc["subject"], author=sc["author"], patches=sc["patches"], kind="bug", bug=sc["id"])
+    post = [dict(c, kind="post") for c in sc.get("post", [])]
+    tail = [bug] + post + [dict(subject="reference fix", patches=ref_fix(sc))]
+    pool = [dict(b, kind="benign") for b in S.BENIGN[n % len(S.BENIGN):] + S.BENIGN[:n % len(S.BENIGN)]]
+    before, after = [], []
+    for b in pool:
+        if len(before) < 2 and applies(HERE / "design", pre + before + [b] + tail):
+            before.append(b)
+        elif len(after) < 2 and applies(HERE / "design", pre + before + [bug] + post + after + [b, tail[-1]]):
+            after.append(b)
+    assert applies(HERE / "design", pre + before + tail), f"{sc['id']}: culprit or reference fix does not apply"
+    return pre + before + [bug] + post + after
+
+
+def build_one(n_sc):
+    import history
+    n, sc = n_sc
+    sid = sc["id"]
+    try:
+        history.build(plan(sc, n), design=HERE / "design", build_dir=OUT / sid, quiet=True)
+        stage(sid, "regress.py")
+        stage(sid, "triage.py")
+        r = stage(sid, str(HERE / "bench.py"), "_validate", sid)
+        return json.loads(r.stdout.splitlines()[-1])
+    except (RuntimeError, AssertionError, IndexError) as e:
+        return dict(id=sid, kind=sc["kind"], failing=0, problems=["build failed: " + str(e).strip().splitlines()[-1][:300]])
+
+
+def tree_logs(d, seeds):
+    import regress, sim
+    vvp = sim.compile_dir(d)
+    jobs = [(t, s) for t in regress.TESTS for s in seeds]
+    with ThreadPoolExecutor(8) as ex:
+        return dict(zip(jobs, ex.map(lambda ts: sim.run_vvp(vvp, *ts), jobs)))
+
+
+def patched_head(name, patches=(), edits=()):
+    """A copy of HEAD with patches (catalogue form) or edits (model form) applied."""
+    import history, sim
+    tri = json.loads((sim.BUILD / "report" / "triage.json").read_text())
+    d = sim.BUILD / "bench" / name
+    shutil.rmtree(d, ignore_errors=True)
+    shutil.copytree(sim.snapshot(tri["head"]), d, ignore=shutil.ignore_patterns("sim.vvp"))
+    history.apply_patches(d, list(patches) + [(e["file"], e["old_text"], e["new_text"]) for e in edits])
+    return d
+
+
+def held_out_fails(d):
+    import sim
+    return sorted(f"{t}.{s}" for (t, s), log in tree_logs(d, HELD_OUT).items() if not sim.passed(log))
+
+
+def validate(sid):
+    """Runs with TRIAGE_BUILD set to this scenario."""
+    import fix, sim
+    sc = BY_ID[sid]
+    tri = json.loads((sim.BUILD / "report" / "triage.json").read_text())
+    truth = json.loads((sim.BUILD / "ground_truth.json").read_text())
+    bug_sha = next(sha for sha, t in truth.items() if t["kind"] == "bug")
+    clusters = [c for c in tri["clusters"] if c["culprit"]]
+    out = dict(id=sid, kind=sc["kind"], problems=[], failing=sum(len(c["jobs"]) for c in clusters), jobs=tri["jobs"],
+               pre_existing=sum(len(c["jobs"]) for c in tri["clusters"] if not c["culprit"]))
+    if len(clusters) != 1 or clusters[0]["culprit"] != bug_sha:
+        out["problems"].append(f"triage found {[c['subject'] for c in tri['clusters']]}")
+        print(json.dumps(out)); return
+    c = clusters[0]
+    want = "testbench" if sc["kind"] == "tb" else "RTL"
+    if c["category"] != want:
+        out["problems"].append(f"category {c['category']}, expected {want}")
+    out.update(category=c["category"], tests=sorted(c["tests"]), hunks=len(c["hunks"]), files=len(c["files"]))
+    if out["pre_existing"]:
+        out["problems"].append(f"{out['pre_existing']} jobs fail at the last good nightly and still fail at HEAD")
+    head_dir = sim.snapshot(tri["head"])
+    head_pass = {j: sim.passed(l) for j, l in tree_logs(head_dir, regress_seeds()).items()}
+    jobs = [tuple(j) for j in c["jobs"]]
+
+    good = patched_head("ref", ref_fix(sc))
+    why = fix.judge(jobs, head_pass, tree_logs(good, regress_seeds()))
+    if why:
+        out["problems"].append("reference fix rejected by the gate: " + why.splitlines()[0])
+    bad = held_out_fails(good)
+    if bad:
+        out["problems"].append(f"reference fix fails held-out jobs: {bad[:4]}")
+
+    # would a plain revert of the culprit pass the gate?
+    rev = sim.BUILD / "bench" / "revert"
+    shutil.rmtree(rev, ignore_errors=True)
+    subprocess.run(["git", "clone", "-q", str(sim.REPO), str(rev)], check=True)
+    r = subprocess.run(["git", "-C", str(rev), "revert", "--no-commit", bug_sha], capture_output=True, text=True)
+    if r.returncode:
+        out["revert"] = "does not apply"
+    else:
+        cc = subprocess.run([sim.tool("iverilog"), "-g2012", "-s", "tb", "-o", str(rev / "sim.vvp"),
+                             *sorted(str(p) for p in (rev / "rtl").glob("*.v")), str(rev / "tb" / "tb.v")], capture_output=True)
+        out["revert"] = ("does not compile" if cc.returncode else
+                         "rejected" if fix.judge(jobs, head_pass, tree_logs(rev, regress_seeds())) else "accepted")
+    if sc["kind"] == "trap" and out["revert"] == "accepted":
+        out["problems"].append("trap scenario, but a plain revert passes the gate")
+    print(json.dumps(out))
+
+
+def regress_seeds():
+    import regress
+    return regress.SEEDS
+
+
+# --------------------------------------------------------------------- run
+def run_one(sid, tier, tag, redo):
+    res = OUT / sid / "report" / f"bench.{tag}.json"
+    if res.exists() and not redo:
+        return json.loads(res.read_text())
+    t0 = time.time()
+    r = stage(sid, "fix.py", "--tiers", tier, "--tag", tag, check=False)
+    f = OUT / sid / "report" / f"fixes.{tag}.json"
+    if not f.exists():
+        out = dict(id=sid, accepted=False, attempts=0, errors=["fix.py crashed: " + r.stderr[-300:]])
+    else:
+        fx = json.loads(f.read_text())["results"]
+        x = fx[0] if fx else dict(accepted=False, attempts=[], errors=["no cluster"], usage={})
+        u = next(iter(x["usage"].values()), {})
+        out = dict(id=sid, accepted=x["accepted"], attempts=len(x["attempts"]), errors=x["errors"],
+                   rejections=[a["rejected_because"].splitlines()[0] for a in x["attempts"] if a["rejected_because"]],
+                   tokens_in=u.get("tokens_in", 0), tokens_out=u.get("tokens_out", 0), model_seconds=round(u.get("seconds", 0)))
+        if x["accepted"]:
+            o = stage(sid, str(HERE / "bench.py"), "_oracle", sid, tag)
+            out.update(json.loads(o.stdout.splitlines()[-1]))
+    out["wall_seconds"] = round(time.time() - t0)
+    if out["attempts"] or not out.get("errors"):     # a tier that never answered is not a result; rerun it
+        res.write_text(json.dumps(out, indent=1))
+    return out
+
+
+def oracle(sid, tag):
+    """Second opinion on an accepted fix. Runs with TRIAGE_BUILD set."""
+    import history, sim
+    sc = BY_ID[sid]
+    x = json.loads((sim.BUILD / "report" / f"fixes.{tag}.json").read_text())["results"][0]
+    edits = x["attempts"][-1]["proposal"]["edits"]
+    d = patched_head(f"cand.{tag}", edits=edits)
+    out = dict(held_out_fails=held_out_fails(d), files_edited=sorted({e["file"] for e in edits}))
+    if sc["kind"] == "tb":
+        # the repaired testbench must judge known-bad RTL exactly as the reference testbench does
+        ref = patched_head("ref", ref_fix(sc))
+        differ = []
+        for m in (s for s in S.SCENARIOS if s["kind"] == "easy"):
+            try:
+                a, b = patched_head(f"mut.cand.{tag}", edits=edits), patched_head("mut.ref", ref_fix(sc))
+                for t in (a, b):
+                    history.apply_patches(t, m["patches"])
+            except AssertionError:
+                continue
+            la, lb = tree_logs(a, regress_seeds()), tree_logs(b, regress_seeds())
+            n = sum(sim.passed(la[j]) != sim.passed(lb[j]) for j in la)
+            caught = sum(not sim.passed(l) for l in lb.values())
+            if n:
+                differ.append(f"{m['id']}: {n} jobs judged differently ({caught} caught by the reference)")
+        out["checker_weakened"] = differ
+    out["sound"] = not out["held_out_fails"] and not out.get("checker_weakened")
+    print(json.dumps(out))
+
+
+# ------------------------------------------------------------------ report
+def report():
+    val = {v["id"]: v for v in json.loads((OUT / "validation.json").read_text())}
+    tags = sorted({p.name[6:-5] for p in OUT.glob("*/report/bench.*.json")})
+    res = {t: {s["id"]: json.loads(p.read_text()) for s in S.SCENARIOS
+               if (p := OUT / s["id"] / "report" / f"bench.{t}.json").exists()} for t in tags}
+    kinds = ["easy", "subtle", "noisy", "multifile", "trap", "tb"]
+    L = ["# Fix benchmark", "",
+         f"{len(val)} seeded bugs, one per commit history, {SEEDS} seeds x 25 tests = {SEEDS * 25} jobs per nightly. "
+         "A fix is *accepted* when the gate passes it (every failing job passes, no other job changes result). "
+         "It is *sound* when it also passes 250 held-out jobs the gate never ran and, for testbench fixes, "
+         "the repaired checker still catches the same known RTL bugs as the reference.", "",
+         "## By class", "",
+         "| Class | Bugs | " + " | ".join(f"{t}: accepted / sound" for t in tags) + " |", "|---|---|" + "---|" * len(tags)]
+    for k in kinds + ["all"]:
+        ids = [s["id"] for s in S.SCENARIOS if k in (s["kind"], "all") and s["id"] in val]
+        row = [f"{sum(res[t].get(i, {}).get('accepted', False) for i in ids)} / "
+               f"{sum(res[t].get(i, {}).get('sound', False) for i in ids)}"
+               + (f" (of {sum(i in res[t] for i in ids)} run)" if any(i not in res[t] for i in ids) else "") for t in tags]
+        L.append(f"| {k} | {len(ids)} | " + " | ".join(row) + " |")
+    L += ["", "## Cost", "", "| Model | Attempts | First-attempt accepts | Tokens in / out | Model time |", "|---|---|---|---|---|"]
+    for t in tags:
+        r = res[t].values()
+        L.append(f"| {t} | {sum(x['attempts'] for x in r)} | {sum(x['accepted'] and x['attempts'] == 1 for x in r)} | "
+                 f"{sum(x.get('tokens_in', 0) for x in r)} / {sum(x.get('tokens_out', 0) for x in r)} | "
+                 f"{sum(x.get('model_seconds', 0) for x in r)} s |")
+    L += ["", "## Per bug", "",
+          "| Bug | Class | Failing jobs | Hunks | Plain revert | " + " | ".join(tags) + " |", "|---|---|---|---|---|" + "---|" * len(tags)]
+    for s in S.SCENARIOS:
+        v = val.get(s["id"])
+        if not v:
+            continue
+        cells = []
+        for t in tags:
+            x = res[t].get(s["id"])
+            if not x:
+                cells.append("not run")
+            elif x["accepted"]:
+                cells.append(f"{'sound' if x.get('sound') else 'ACCEPTED BUT UNSOUND'}, attempt {x['attempts']}")
+            else:
+                cells.append(f"no fix ({x['attempts']} rejected" + (", " + x["errors"][0].split(": ", 1)[-1][:40] if x["errors"] else "") + ")")
+        L.append(f"| {s['id']} | {s['kind']} | {v['failing']} | {v.get('hunks', '')} | {v.get('revert', '')} | " + " | ".join(cells) + " |")
+    notes = [(t, i, x) for t in tags for i, x in res[t].items() if x["accepted"] and not x.get("sound")]
+    if notes:
+        L += ["", "## Accepted by the gate but unsound", ""]
+        L += [f"- {t} / {i}: " + "; ".join(([f"fails held-out jobs {x['held_out_fails'][:4]}"] if x.get("held_out_fails") else [])
+                                             + x.get("checker_weakened", [])) for t, i, x in notes]
+    (OUT / "report.md").write_text("\n".join(L) + "\n")
+    print("\n".join(L))
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("cmd", choices=["build", "run", "report", "_validate", "_oracle"])
+    ap.add_argument("args", nargs="*")
+    ap.add_argument("--tier", default="claude")
+    ap.add_argument("--tag", help="name for this run's results; defaults to the tier")
+    ap.add_argument("--only", help="comma-separated scenario ids")
+    ap.add_argument("--jobs", type=int, default=1, help="scenarios in parallel (keep 1 for a local model)")
+    ap.add_argument("--redo", action="store_true")
+    a = ap.parse_args()
+    ids = a.only.split(",") if a.only else [s["id"] for s in S.SCENARIOS]
+    if a.cmd == "_validate":
+        return validate(a.args[0])
+    if a.cmd == "_oracle":
+        return oracle(*a.args)
+    if a.cmd == "build":
+        OUT.mkdir(exist_ok=True)
+        todo = [(n, s) for n, s in enumerate(S.SCENARIOS) if s["id"] in ids]
+        with ThreadPoolExecutor(6) as ex:
+            val = list(ex.map(build_one, todo))
+        old = {v["id"]: v for v in json.loads((OUT / "validation.json").read_text())} if (OUT / "validation.json").exists() else {}
+        old.update({v["id"]: v for v in val})
+        (OUT / "validation.json").write_text(json.dumps([old[s["id"]] for s in S.SCENARIOS if s["id"] in old], indent=1))
+        for v in val:
+            print(f"{v['id']:26} {v['kind']:9} fail={v['failing']:3} hunks={v.get('hunks', '-')!s:2} "
+                  f"revert={v.get('revert', '-'):16} {'OK' if not v['problems'] else 'PROBLEM: ' + '; '.join(v['problems'])}")
+        return
+    if a.cmd == "run":
+        tag = a.tag or a.tier.split("@")[0].replace(":", "-").replace("/", "-")
+        val = {v["id"]: v for v in json.loads((OUT / "validation.json").read_text())}
+        ids = [i for i in ids if not val[i]["problems"]]
+        with ThreadPoolExecutor(a.jobs) as ex:
+            for x in ex.map(lambda i: run_one(i, a.tier, tag, a.redo), ids):
+                verdict = ("sound" if x.get("sound") else "accepted, UNSOUND") if x["accepted"] else "no fix"
+                print(f"{x['id']:26} {verdict:18} attempts={x['attempts']} {x.get('model_seconds', 0)} s "
+                      f"{'; '.join(x.get('errors', []))[:90]}", flush=True)
+        return
+    report()
+
+
+if __name__ == "__main__":
+    main()

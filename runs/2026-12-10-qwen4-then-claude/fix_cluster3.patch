@@ -1,0 +1,27 @@
+--- a/rtl/mac.v
++++ b/rtl/mac.v
+@@ -18,8 +18,11 @@
+   wire signed [15:0] mult = a * b;
+   wire signed [AW:0] sum  = acc + mult;
+ 
+-  // sum has one guard bit: overflow when the top two bits disagree
+-  wire ovf = sum[AW] ^ sum[AW-1];
++  // sum has one guard bit: overflow when the top two bits disagree.
++  // The XOR still detects overflow in one term; sum[AW] carries the direction
++  // of the overflow (1 = negative, 0 = positive) so saturation picks the right rail.
++  wire ovf     = sum[AW] ^ sum[AW-1];
++  wire ovf_neg = sum[AW];
+ 
+   always @(posedge clk) begin
+     valid <= 1'b0;
+--- a/rtl/mac.v
++++ b/rtl/mac.v
+@@ -30,7 +30,7 @@
+       acc <= 0;
+       sat <= 1'b0;
+     end else if (en) begin
+-      acc   <= ovf ? MAXV : sum[AW-1:0];
++      acc   <= ovf ? (ovf_neg ? MINV : MAXV) : sum[AW-1:0];
+       sat   <= ovf;
+       valid <= 1'b1;
+     end

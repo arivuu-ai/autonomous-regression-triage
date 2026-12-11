@@ -1,0 +1,16 @@
+--- a/rtl/fifo.v
++++ b/rtl/fifo.v
+@@ -17,10 +17,9 @@
+   reg [W-1:0]  mem [0:DEPTH-1];
+   reg [AW-1:0] wptr, rptr;
+ 
+-  // full is registered so in_ready no longer sits on the count compare path
+-  reg full_r;
+-  always @(posedge clk) full_r <= rst ? 1'b0 : (count == DEPTH);
+-  assign full  = full_r;
++  // full must be exact: a registered copy of (count == DEPTH) is one cycle late,
++  // so a push is accepted on the cycle the FIFO is already full (overflow).
++  assign full  = (count == DEPTH);
+   assign empty = (count == 0);
+ 
+   wire do_push = push && !full;

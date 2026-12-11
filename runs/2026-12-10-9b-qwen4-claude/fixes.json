@@ -1,0 +1,232 @@
+{
+ "tiers": [
+  "qwen3.5:9b",
+  "qwen4:35b-a3b",
+  "claude"
+ ],
+ "results": [
+  {
+   "n": 1,
+   "culprit": "6ad8f50809baadecc823332ca660e2e54e8a3ed8",
+   "subject": "fifo: register full flag to ease in_ready timing",
+   "category": "RTL",
+   "jobs": 62,
+   "accepted": true,
+   "tier": "claude",
+   "attempts": [
+    {
+     "tier": "qwen3.5:9b",
+     "proposal": {
+      "root_cause": "Commit 6ad8f508 registered the `full` signal to ease timing, but this introduced a one-cycle latency where `full` does not reflect the current `count` value immediately after `count` reaches DEPTH. When `count` increments to DEPTH during a push operation, `full_r` only updates on the next clock edge, allowing one extra push that causes overflow.",
+      "why_these_tests_fail": "fifo_fill_drain and fifo_backpressure tests push data until the FIFO is full; pipe_e2e and pipe_burst also stress the FIFO boundary. The registered `full` allows an extra push when count==DEPTH before the flag updates, causing overflow errors and subsequent accumulator mismatches.",
+      "confidence": "high",
+      "edits": [
+       {
+        "file": "rtl/fifo.v",
+        "old_text": "  // full is registered so in_ready no longer sits on the count compare path\n  reg full_r;\n  always @(posedge clk) full_r <= rst ? 1'b0 : (count == DEPTH);\n  assign full  = full_r;",
+        "new_text": "  // full is registered to ease in_ready timing; update with current count\n  reg full_r;\n  always @(posedge clk) begin\n    if (rst)\n      full_r <= 1'b0;\n    else\n      full_r <= (count == DEPTH);\n  end\n  assign full = full_r;"
+       }
+      ],
+      "review_notes": "The fix keeps the registered `full` signal but ensures it's updated in a proper sequential block with explicit reset handling. This maintains the timing benefit while preventing the one-cycle overflow window. Verify that no additional clock cycles are introduced for `in_ready` latency - simulation should show identical behavior to pre-commit except for the overflow prevention."
+     },
+     "diff": "--- a/rtl/fifo.v\n+++ b/rtl/fifo.v\n@@ -17,10 +17,15 @@\n   reg [W-1:0]  mem [0:DEPTH-1];\n   reg [AW-1:0] wptr, rptr;\n \n-  // full is registered so in_ready no longer sits on the count compare path\n+  // full is registered to ease in_ready timing; update with current count\n   reg full_r;\n-  always @(posedge clk) full_r <= rst ? 1'b0 : (count == DEPTH);\n-  assign full  = full_r;\n+  always @(posedge clk) begin\n+    if (rst)\n+      full_r <= 1'b0;\n+    else\n+      full_r <= (count == DEPTH);\n+  end\n+  assign full = full_r;\n   assign empty = (count == 0);\n \n   wire do_push = push && !full;\n",
+     "rejected_because": "62 of 62 jobs in this cluster still fail, for example:\n  fifo_fill_drain seed 1: ERROR @ 125000 [ASSERT] fifo overflow: push accepted with count=8\n  fifo_fill_drain seed 2: ERROR @ 125000 [ASSERT] fifo overflow: push accepted with count=8\n  fifo_fill_drain seed 3: ERROR @ 125000 [ASSERT] fifo overflow: push accepted with count=8\n  fifo_fill_drain seed 4: ERROR @ 125000 [ASSERT] fifo overflow: push accepted with count=8\n  fifo_fill_drain seed 5: ERROR @ 125000 [ASSERT] fifo overflow: push accepted with count=8"
+    },
+    {
+     "tier": "claude",
+     "proposal": {
+      "root_cause": "Commit 6ad8f508 registered the full flag as `full_r <= (count == DEPTH)`. That samples the current `count`, so `full` asserts one cycle after the FIFO actually becomes full. In that cycle `in_ready`/`do_push` stay high and a push is accepted at count=8. This overflows the counter and overwrites the unread entry at wptr==rptr.",
+      "why_these_tests_fail": "The lagging full flag first diverges at 115 ns, the cycle `count` reaches 8. fifo_fill_drain and fifo_backpressure fill the FIFO, so a push is accepted while count==8, which triggers the overflow assertion. The overwritten entry corrupts the data the MAC reads, giving the acc mismatches in pipe_e2e and pipe_burst and the later errors in the fill tests. The `dout`/`raddr` hunk is a pure rename; its divergence at 125 ns is only a downstream effect of the overwrite.",
+      "confidence": "high",
+      "edits": [
+       {
+        "file": "rtl/fifo.v",
+        "old_text": "  // full is registered so in_ready no longer sits on the count compare path\n  reg full_r;\n  always @(posedge clk) full_r <= rst ? 1'b0 : (count == DEPTH);\n  assign full  = full_r;\n  assign empty = (count == 0);\n\n  wire do_push = push && !full;\n  wire do_pop  = pop  && !empty;\n",
+        "new_text": "  // full is registered so in_ready no longer sits on the count compare path.\n  // It is computed from the next-state count so it is valid in the same\n  // cycle that count reaches DEPTH (no one-cycle lag).\n  reg full_r;\n  assign full  = full_r;\n  assign empty = (count == 0);\n\n  wire do_push = push && !full;\n  wire do_pop  = pop  && !empty;\n\n  wire [AW:0] count_nxt = count + do_push - do_pop;\n  always @(posedge clk) full_r <= rst ? 1'b0 : (count_nxt == DEPTH);\n"
+       },
+       {
+        "file": "rtl/fifo.v",
+        "old_text": "      count <= count + do_push - do_pop;",
+        "new_text": "      count <= count_nxt;"
+       }
+      ],
+      "review_notes": "This keeps the culprit's timing goal: `full`/`in_ready` still come straight from a flop. The flop now takes `count_nxt == DEPTH` instead of `count == DEPTH`, so the flag is exact rather than one cycle late. There is no combinational loop, because `do_push` depends only on the registered `full_r`.\n\nThings to check that simulation cannot show:\n- **Timing:** the D-input path of `full_r` is now push/pop \u2192 add/sub \u2192 compare. That is the same adder `count` already uses, plus a 4-bit compare. Please confirm it meets timing.\n- **Pop input path:** in top, `pop` comes from `drain && !empty`, and that logic now feeds the `full_r` D-input as well as `count`.\n- **Area:** no extra flops are added; the count adder is shared.\n\nThe `raddr` rename hunk is functionally neutral and was left unchanged."
+     },
+     "diff": "--- a/rtl/fifo.v\n+++ b/rtl/fifo.v\n@@ -17,14 +17,18 @@\n   reg [W-1:0]  mem [0:DEPTH-1];\n   reg [AW-1:0] wptr, rptr;\n \n-  // full is registered so in_ready no longer sits on the count compare path\n+  // full is registered so in_ready no longer sits on the count compare path.\n+  // It is computed from the next-state count so it is valid in the same\n+  // cycle that count reaches DEPTH (no one-cycle lag).\n   reg full_r;\n-  always @(posedge clk) full_r <= rst ? 1'b0 : (count == DEPTH);\n   assign full  = full_r;\n   assign empty = (count == 0);\n \n   wire do_push = push && !full;\n   wire do_pop  = pop  && !empty;\n+\n+  wire [AW:0] count_nxt = count + do_push - do_pop;\n+  always @(posedge clk) full_r <= rst ? 1'b0 : (count_nxt == DEPTH);\n \n   wire [AW-1:0] raddr = rptr;\n   assign dout = mem[raddr];\n--- a/rtl/fifo.v\n+++ b/rtl/fifo.v\n@@ -44,7 +44,7 @@\n         wptr      <= wptr + 1'b1;\n       end\n       if (do_pop) rptr <= rptr + 1'b1;\n-      count <= count + do_push - do_pop;\n+      count <= count_nxt;\n     end\n   end\n endmodule\n",
+     "rejected_because": null
+    }
+   ],
+   "errors": [
+    "qwen3.5:9b: could not reach Ollama at http://127.0.0.1:11435: timed out",
+    "qwen4:35b-a3b: could not reach Ollama at http://127.0.0.1:11435: timed out"
+   ],
+   "usage": {
+    "qwen3.5:9b": {
+     "tokens_in": 2619,
+     "tokens_out": 1202,
+     "seconds": 1970.0804913043976
+    },
+    "qwen4:35b-a3b": {
+     "tokens_in": 0,
+     "tokens_out": 0,
+     "seconds": 1800.1019141674042
+    },
+    "claude": {
+     "tokens_in": 4001,
+     "tokens_out": 1467,
+     "seconds": 14.572453022003174
+    }
+   }
+  },
+  {
+   "n": 2,
+   "culprit": "67ed9c86cd39904b11c10e3c17bf8583377aceb2",
+   "subject": "arb: hold pointer when top requester wins (saves a mux leg)",
+   "category": "RTL",
+   "jobs": 48,
+   "accepted": true,
+   "tier": "qwen3.5:9b",
+   "attempts": [
+    {
+     "tier": "qwen3.5:9b",
+     "proposal": {
+      "root_cause": "The first-bad commit (67ed9c86) introduced a bug by adding `if (idx != 2'd3)` to prevent updating `last` when the winner is index 3. This breaks round-robin arbitration because on the next cycle, `last` retains its old value instead of being updated to 3, causing incorrect grant order and starvation.",
+      "why_these_tests_fail": "The arb_order tests expect grants in request order (0\u21921\u21922\u21923). When winner is index 3, `last` should update to 3 for proper rotation. Without this update, subsequent cycles start from wrong `last` value, causing grant order mismatch errors and starvation.",
+      "confidence": "high",
+      "edits": [
+       {
+        "file": "rtl/arb.v",
+        "old_text": "          if (idx != 2'd3) last <= idx;",
+        "new_text": "          last <= idx;"
+       }
+      ],
+      "review_notes": "The original commit's purpose was to 'save a mux leg' by avoiding an unnecessary update when winner is index 3. However, this optimization breaks round-robin semantics. The fix restores correct rotation behavior. No timing or area impact expected since we're reverting to the original logic."
+     },
+     "diff": "--- a/rtl/arb.v\n+++ b/rtl/arb.v\n@@ -21,7 +21,7 @@\n         idx = last + i[1:0];\n         if (!found && req[idx]) begin\n           gnt[idx] <= 1'b1;\n-          if (idx != 2'd3) last <= idx;\n+          last <= idx;\n           found     = 1'b1;\n         end\n       end\n",
+     "rejected_because": null
+    }
+   ],
+   "errors": [],
+   "usage": {
+    "qwen3.5:9b": {
+     "tokens_in": 2561,
+     "tokens_out": 818,
+     "seconds": 540.391535282135
+    },
+    "qwen4:35b-a3b": {
+     "tokens_in": 0,
+     "tokens_out": 0,
+     "seconds": 0.0
+    },
+    "claude": {
+     "tokens_in": 0,
+     "tokens_out": 0,
+     "seconds": 0.0
+    }
+   }
+  },
+  {
+   "n": 3,
+   "culprit": "a2cea5d48dd6ca65e42df3efb65d10b31c6f8d3b",
+   "subject": "mac: merge overflow detect into one xor, rename prod to mult",
+   "category": "RTL",
+   "jobs": 24,
+   "accepted": true,
+   "tier": "qwen4:35b-a3b",
+   "attempts": [
+    {
+     "tier": "qwen4:35b-a3b",
+     "proposal": {
+      "root_cause": "Commit a2cea5d4 collapsed the two sign-specific overflow flags (ovf_pos/ovf_neg) into a single direction-less flag `ovf = sum[AW] ^ sum[AW-1]`. The XOR is still a correct *detector* of overflow, but the saturation value was then hard-wired to MAXV for every overflow. Negative overflow (acc goes below MINV) now saturates to +131071 instead of -131072, which is exactly the observed signature: `exp=-131072 got=131071` on mac_sat_neg, and the same wrong-direction saturation on the negative-overflow cases inside mac_random / pipe_throughput. The rename prod->mult is cosmetic and harmless.",
+      "why_these_tests_fail": "mac_sat_neg drives operands that push the accumulator past the negative rail; the reference model clamps to MINV, the DUT now clamps to MAXV. mac_random and pipe_throughput hit the same path on the seeds whose stimulus produces a negative overflow.",
+      "confidence": "high",
+      "edits": [
+       {
+        "file": "rtl/mac.v",
+        "old_text": "  // sum has one guard bit: overflow when the top two bits disagree\n  wire ovf = sum[AW] ^ sum[AW-1];",
+        "new_text": "  // sum has one guard bit: overflow when the top two bits disagree.\n  // The XOR still detects overflow in one term; sum[AW] carries the direction\n  // of the overflow (1 = negative, 0 = positive) so saturation picks the right rail.\n  wire ovf     = sum[AW] ^ sum[AW-1];\n  wire ovf_neg = sum[AW];"
+       },
+       {
+        "file": "rtl/mac.v",
+        "old_text": "      acc   <= ovf ? MAXV : sum[AW-1:0];\n      sat   <= ovf;",
+        "new_text": "      acc   <= ovf ? (ovf_neg ? MINV : MAXV) : sum[AW-1:0];\n      sat   <= ovf;"
+       }
+      ],
+      "review_notes": "1) The commit's stated purposes are preserved: the overflow detect stays a single XOR term and the prod->mult rename is kept. Only the missing half of the semantics (which rail to saturate to) is restored, so this is a correction, not a revert.\n2) `MINV` was dead code after a2cea5d4; it is used again here. If any lint/unused-parameter check was added on the assumption MINV is unused, it will now report differently.\n3) Timing/area: the acc register D-mux select now depends on sum[AW] in addition to ovf. sum[AW] is already computed for ovf, so this adds at most one 2:1 mux stage on the acc datapath and no new critical path of consequence, but worth a look if mac is on a tight timing corner.\n4) `sat` is unchanged (still asserted for any overflow), so downstream consumers that only look at sat see no behavioural change; only the acc value on negative overflow changes. Please confirm no test or downstream block was updated in a2cea5d4 to expect MAXV on negative overflow (the reference model in the failing logs expects MINV, so it looks consistent).\n5) pipe_throughput has only 1 failing seed and shares the same signature; if it still fails after this fix it is likely a separate cluster (e.g. the registered `full` in fifo.v changing back-pressure timing) and should be re-bisected rather than patched here."
+     },
+     "diff": "--- a/rtl/mac.v\n+++ b/rtl/mac.v\n@@ -18,8 +18,11 @@\n   wire signed [15:0] mult = a * b;\n   wire signed [AW:0] sum  = acc + mult;\n \n-  // sum has one guard bit: overflow when the top two bits disagree\n-  wire ovf = sum[AW] ^ sum[AW-1];\n+  // sum has one guard bit: overflow when the top two bits disagree.\n+  // The XOR still detects overflow in one term; sum[AW] carries the direction\n+  // of the overflow (1 = negative, 0 = positive) so saturation picks the right rail.\n+  wire ovf     = sum[AW] ^ sum[AW-1];\n+  wire ovf_neg = sum[AW];\n \n   always @(posedge clk) begin\n     valid <= 1'b0;\n--- a/rtl/mac.v\n+++ b/rtl/mac.v\n@@ -30,7 +30,7 @@\n       acc <= 0;\n       sat <= 1'b0;\n     end else if (en) begin\n-      acc   <= ovf ? MAXV : sum[AW-1:0];\n+      acc   <= ovf ? (ovf_neg ? MINV : MAXV) : sum[AW-1:0];\n       sat   <= ovf;\n       valid <= 1'b1;\n     end\n",
+     "rejected_because": null
+    }
+   ],
+   "errors": [
+    "qwen3.5:9b: output hit the 4096-token cap without finishing"
+   ],
+   "usage": {
+    "qwen3.5:9b": {
+     "tokens_in": 0,
+     "tokens_out": 0,
+     "seconds": 464.57459115982056
+    },
+    "qwen4:35b-a3b": {
+     "tokens_in": 2780,
+     "tokens_out": 1813,
+     "seconds": 171.41668105125427
+    },
+    "claude": {
+     "tokens_in": 0,
+     "tokens_out": 0,
+     "seconds": 0.0
+    }
+   }
+  },
+  {
+   "n": 4,
+   "culprit": "c808be13e5740f1dfce1df3e215223bf84125c6d",
+   "subject": "tb: model clear/enable priority per review comment",
+   "category": "testbench",
+   "jobs": 12,
+   "accepted": true,
+   "tier": "qwen4:35b-a3b",
+   "attempts": [
+    {
+     "tier": "qwen4:35b-a3b",
+     "proposal": {
+      "root_cause": "The culprit commit c808be13 inverted the clear/enable priority in the TB reference model. The DUT (rtl/mac.v, documented as 'clear has priority over en') zeroes acc/sat whenever clear is high, regardless of mac_en, and the FIFO still pops the item that was in flight (mac_en = !empty && drain drives fifo.pop). The parent model captured exactly that: on clear it forced exp_acc/exp_sat to 0 and, when mac_en was also high, advanced qh to account for the item that the DUT consumed and dropped. The commit changed the guard to `clear && !dut.mac_en` and deleted the `qh = qh + 1` line, so in the clear&&mac_en case the model now falls into the accumulate branch: it adds an item the DUT threw away and keeps a running sum the DUT reset. That is enable-over-clear priority, the opposite of the DUT, which is why the waveform diff shows zero DUT divergence but the checker drifts (exp=-453 vs got=12 at output #15 and growing). Only mac_clear drives clear_pct, so only this cluster is affected.",
+      "why_these_tests_fail": "mac_clear is the only test with clear_pct > 0, so it is the only one that can assert clear in the same cycle as mac_en. Every failing seed reports the same 'acc mismatch' signature and the divergence starts at the first clear&&mac_en collision.",
+      "confidence": "high",
+      "edits": [
+       {
+        "file": "tb/tb.v",
+        "old_text": "    if (clear && !dut.mac_en) begin\n      exp_acc = 0; exp_sat = 0;\n    end else if (dut.mac_en) begin",
+        "new_text": "    if (clear) begin\n      exp_acc = 0; exp_sat = 0;\n      if (dut.mac_en) qh = qh + 1;        // item consumed and dropped: clear wins\n    end else if (dut.mac_en) begin"
+       }
+      ],
+      "review_notes": "This restores the parent-commit semantics of the scoreboard's clear branch, i.e. it undoes the substance of c808be13 rather than patching around it. The commit's stated purpose ('model clear/enable priority per review comment') is preserved by the restored code: clear does win, matching rtl/mac.v's documented behaviour and the DUT waveform, which the comparison stage showed is identical between the passing parent and the failing commit. Two things for the human reviewer:\n\n1. If the review comment that motivated c808be13 actually asked for enable-over-clear priority, then the disagreement is not in the testbench at all - the DUT (rtl/mac.v, and the mac.v header comment) would have to change, and that is outside the tb/-only scope of this fix. Please confirm the review comment's intent before merging; as written, the DUT is the spec and the TB must follow it.\n\n2. Behavioural note that simulation cannot show: with clear having priority, an item that is in the FIFO at the moment clear asserts is silently consumed and dropped (fifo.pop is driven by mac_en = !empty && drain, independent of clear). The model now accounts for that drop via the qh increment, so the end-of-test output-count check (n_out vs n_exp) stays consistent. If the design intent is that clear should not discard in-flight data, that is a DUT change (gate the pop, or hold the head), not a TB change, and would need its own cluster.\n\nNo RTL, timing or area impact: the edit is confined to the testbench reference model and touches only the branch taken when clear is asserted, which no other test exercises (clear_pct is 0 everywhere except mac_clear)."
+     },
+     "diff": "--- a/tb/tb.v\n+++ b/tb/tb.v\n@@ -78,8 +78,9 @@\n       $display(\"ERROR @ %0t [SCB] dut consumed an item that was never pushed\", $time);\n       bump;\n     end\n-    if (clear && !dut.mac_en) begin\n+    if (clear) begin\n       exp_acc = 0; exp_sat = 0;\n+      if (dut.mac_en) qh = qh + 1;        // item consumed and dropped: clear wins\n     end else if (dut.mac_en) begin\n       {ra, rb} = q[qh % 16384];\n       qh = qh + 1;\n",
+     "rejected_because": null
+    }
+   ],
+   "errors": [
+    "qwen3.5:9b: output hit the 4096-token cap without finishing"
+   ],
+   "usage": {
+    "qwen3.5:9b": {
+     "tokens_in": 0,
+     "tokens_out": 0,
+     "seconds": 490.75790214538574
+    },
+    "qwen4:35b-a3b": {
+     "tokens_in": 5837,
+     "tokens_out": 3097,
+     "seconds": 296.17267179489136
+    },
+    "claude": {
+     "tokens_in": 0,
+     "tokens_out": 0,
+     "seconds": 0.0
+    }
+   }
+  }
+ ]
+}

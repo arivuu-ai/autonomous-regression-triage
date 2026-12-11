@@ -1,0 +1,298 @@
+$date
+	Sun Dec  6 19:43:21 2026
+$end
+$version
+	Icarus Verilog
+$end
+$timescale
+	1ps
+$end
+$scope module tb $end
+$scope module dut $end
+$var wire 1 ! clear $end
+$var wire 1 " clk $end
+$var wire 1 # drain $end
+$var wire 8 $ in_a [7:0] $end
+$var wire 8 % in_b [7:0] $end
+$var wire 1 & in_valid $end
+$var wire 1 ' mac_en $end
+$var wire 4 ( req [3:0] $end
+$var wire 1 ) rst $end
+$var wire 1 * out_valid $end
+$var wire 1 + out_sat $end
+$var wire 18 , out_acc [17:0] $end
+$var wire 1 - in_ready $end
+$var wire 4 . gnt [3:0] $end
+$var wire 1 / full $end
+$var wire 16 0 fifo_dout [15:0] $end
+$var wire 1 1 empty $end
+$var wire 4 2 count [3:0] $end
+$scope module u_arb $end
+$var wire 1 " clk $end
+$var wire 4 3 req [3:0] $end
+$var wire 1 ) rst $end
+$var reg 1 4 found $end
+$var reg 4 5 gnt [3:0] $end
+$var reg 2 6 idx [1:0] $end
+$var reg 2 7 last [1:0] $end
+$var integer 32 8 i [31:0] $end
+$upscope $end
+$scope module u_fifo $end
+$var wire 1 " clk $end
+$var wire 16 9 din [15:0] $end
+$var wire 1 : do_pop $end
+$var wire 1 ; do_push $end
+$var wire 16 < dout [15:0] $end
+$var wire 1 ' pop $end
+$var wire 1 & push $end
+$var wire 1 ) rst $end
+$var wire 3 = raddr [2:0] $end
+$var wire 1 / full $end
+$var wire 1 1 empty $end
+$var parameter 32 > AW $end
+$var parameter 32 ? DEPTH $end
+$var parameter 32 @ W $end
+$var reg 4 A count [3:0] $end
+$var reg 1 / full_r $end
+$var reg 3 B rptr [2:0] $end
+$var reg 3 C wptr [2:0] $end
+$upscope $end
+$scope module u_mac $end
+$var wire 8 D a [7:0] $end
+$var wire 8 E b [7:0] $end
+$var wire 1 ! clear $end
+$var wire 1 " clk $end
+$var wire 1 ' en $end
+$var wire 1 F ovf $end
+$var wire 1 ) rst $end
+$var wire 19 G sum [18:0] $end
+$var wire 16 H mult [15:0] $end
+$var parameter 32 I AW $end
+$var parameter 18 J MAXV $end
+$var parameter 18 K MINV $end
+$var reg 18 L acc [17:0] $end
+$var reg 1 + sat $end
+$var reg 1 * valid $end
+$upscope $end
+$upscope $end
+$upscope $end
+$enddefinitions $end
+$comment Show the parameter values. $end
+$dumpall
+b100000000000000000 K
+b11111111111111111 J
+b10010 I
+b10000 @
+b1000 ?
+b11 >
+$end
+#0
+$dumpvars
+bx L
+bx H
+bx G
+xF
+bx E
+bx D
+bx C
+bx B
+bx A
+bx =
+bx <
+0;
+0:
+b0 9
+bx 8
+bx 7
+bx 6
+bx 5
+x4
+b0 3
+bx 2
+x1
+bx 0
+x/
+bx .
+x-
+bx ,
+x+
+x*
+1)
+b0 (
+0'
+0&
+b0 %
+b0 $
+0#
+0"
+0!
+$end
+#5000
+11
+1-
+0/
+b0 2
+b0 A
+b0 =
+b0 B
+b0 C
+0+
+b0 ,
+b0 L
+0*
+b11 7
+b0 .
+b0 5
+1"
+#10000
+0"
+#15000
+1"
+#20000
+0"
+#25000
+1"
+#30000
+b1111 (
+b1111 3
+0)
+0"
+#35000
+b0 7
+b1 .
+b1 5
+b11 6
+b101 8
+14
+1"
+#40000
+1#
+0"
+#45000
+b1 7
+b10 .
+b10 5
+b0 6
+b101 8
+14
+1"
+#50000
+1;
+b101111010111111 9
+0#
+1&
+b10111111 %
+b1011110 $
+0"
+#55000
+0F
+01
+b1111110100000100010 G
+b1110100000100010 H
+b10111111 E
+b1011110 D
+b10 7
+b100 .
+b100 5
+b1 2
+b1 A
+b1 C
+b101111010111111 0
+b101111010111111 <
+b1 6
+b101 8
+14
+1"
+#60000
+0;
+0&
+0"
+#65000
+b1000 .
+b1000 5
+b10 6
+b101 8
+14
+1"
+#70000
+1;
+b10111110111 9
+1&
+b11110111 %
+b101 $
+0"
+#75000
+b1000 .
+b1000 5
+b10 2
+b10 A
+b10 C
+b10 6
+b101 8
+14
+1"
+#80000
+1:
+1'
+b1011000011000100 9
+1#
+b11000100 %
+b10110000 $
+1&
+0"
+#85000
+b11110111 E
+b1111111111010011 H
+b101 D
+b10111110111 0
+b10111110111 <
+b1 =
+b1 B
+b11 C
+1*
+b1111110011111110101 G
+b111110100000100010 ,
+b111110100000100010 L
+b1000 .
+b1000 5
+b10 6
+b101 8
+14
+1"
+#90000
+0;
+0&
+0"
+#95000
+b11000100 E
+b1001011000000 H
+b10110000 D
+b1011000011000100 0
+b1011000011000100 <
+b1000 .
+b1000 5
+b1111111101010110101 G
+b111110011111110101 ,
+b111110011111110101 L
+1*
+b1 2
+b1 A
+b10 =
+b10 B
+b10 6
+b101 8
+14
+1"
+#100000
+0:
+0'
+0#
+0"
+#105000
+0*
+b1000 .
+b1000 5
+b10 6
+b101 8
+14
+1"

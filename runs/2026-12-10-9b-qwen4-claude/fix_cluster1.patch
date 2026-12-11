@@ -1,0 +1,34 @@
+--- a/rtl/fifo.v
++++ b/rtl/fifo.v
+@@ -17,14 +17,18 @@
+   reg [W-1:0]  mem [0:DEPTH-1];
+   reg [AW-1:0] wptr, rptr;
+ 
+-  // full is registered so in_ready no longer sits on the count compare path
++  // full is registered so in_ready no longer sits on the count compare path.
++  // It is computed from the next-state count so it is valid in the same
++  // cycle that count reaches DEPTH (no one-cycle lag).
+   reg full_r;
+-  always @(posedge clk) full_r <= rst ? 1'b0 : (count == DEPTH);
+   assign full  = full_r;
+   assign empty = (count == 0);
+ 
+   wire do_push = push && !full;
+   wire do_pop  = pop  && !empty;
++
++  wire [AW:0] count_nxt = count + do_push - do_pop;
++  always @(posedge clk) full_r <= rst ? 1'b0 : (count_nxt == DEPTH);
+ 
+   wire [AW-1:0] raddr = rptr;
+   assign dout = mem[raddr];
+--- a/rtl/fifo.v
++++ b/rtl/fifo.v
+@@ -44,7 +44,7 @@
+         wptr      <= wptr + 1'b1;
+       end
+       if (do_pop) rptr <= rptr + 1'b1;
+-      count <= count + do_push - do_pop;
++      count <= count_nxt;
+     end
+   end
+ endmodule

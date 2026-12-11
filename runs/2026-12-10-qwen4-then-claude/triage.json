@@ -1,0 +1,1164 @@
+{
+ "head": "9c159bee26bbf5bfe23285ef1547e2fad1a0b720",
+ "last_good": "77c94e93baebb1932d9ef3c64bb170ced6be2d46",
+ "jobs": 260,
+ "failed": 156,
+ "infra": [
+  {
+   "test": "smoke",
+   "seed": 10,
+   "kind": "run limit",
+   "retry": "pass"
+  },
+  {
+   "test": "smoke",
+   "seed": 15,
+   "kind": "licence",
+   "retry": "pass"
+  },
+  {
+   "test": "smoke",
+   "seed": 20,
+   "kind": "licence",
+   "retry": "pass"
+  },
+  {
+   "test": "fifo_fill_drain",
+   "seed": 14,
+   "kind": "licence",
+   "retry": "fail"
+  },
+  {
+   "test": "fifo_backpressure",
+   "seed": 13,
+   "kind": "licence",
+   "retry": "fail"
+  },
+  {
+   "test": "pipe_e2e",
+   "seed": 12,
+   "kind": "licence",
+   "retry": "pass"
+  },
+  {
+   "test": "pipe_burst",
+   "seed": 8,
+   "kind": "run limit",
+   "retry": "fail"
+  },
+  {
+   "test": "pipe_burst",
+   "seed": 19,
+   "kind": "licence",
+   "retry": "fail"
+  },
+  {
+   "test": "pipe_throughput",
+   "seed": 5,
+   "kind": "licence",
+   "retry": "fail"
+  },
+  {
+   "test": "pipe_throughput",
+   "seed": 7,
+   "kind": "run limit",
+   "retry": "pass"
+  },
+  {
+   "test": "mac_sat_pos",
+   "seed": 2,
+   "kind": "licence",
+   "retry": "pass"
+  },
+  {
+   "test": "mac_sat_pos",
+   "seed": 11,
+   "kind": "licence",
+   "retry": "pass"
+  },
+  {
+   "test": "mac_sat_neg",
+   "seed": 4,
+   "kind": "licence",
+   "retry": "fail"
+  },
+  {
+   "test": "mac_random",
+   "seed": 13,
+   "kind": "run limit",
+   "retry": "pass"
+  },
+  {
+   "test": "mac_clear",
+   "seed": 5,
+   "kind": "licence",
+   "retry": "pass"
+  },
+  {
+   "test": "mac_clear",
+   "seed": 19,
+   "kind": "run limit",
+   "retry": "fail"
+  },
+  {
+   "test": "arb_order",
+   "seed": 16,
+   "kind": "licence",
+   "retry": "fail"
+  },
+  {
+   "test": "arb_saturate",
+   "seed": 9,
+   "kind": "licence",
+   "retry": "fail"
+  },
+  {
+   "test": "arb_saturate",
+   "seed": 18,
+   "kind": "run limit",
+   "retry": "fail"
+  },
+  {
+   "test": "arb_saturate",
+   "seed": 20,
+   "kind": "run limit",
+   "retry": "fail"
+  },
+  {
+   "test": "arb_random",
+   "seed": 5,
+   "kind": "run limit",
+   "retry": "fail"
+  },
+  {
+   "test": "arb_random",
+   "seed": 8,
+   "kind": "licence",
+   "retry": "pass"
+  },
+  {
+   "test": "arb_random",
+   "seed": 9,
+   "kind": "licence",
+   "retry": "fail"
+  }
+ ],
+ "signature_buckets": {
+  "ERROR [ASSERT] fifo overflow: push accepted with count=<n>": 30,
+  "ERROR [SCB] acc mismatch: exp=<n> got=<n> (output #<n>)": 68,
+  "ERROR [ARB] grant order mismatch: exp=<n> got=<n>": 20,
+  "ERROR [ARB] starvation: req[<n>] waited <n> cycles": 28
+ },
+ "clusters": [
+  {
+   "culprit": "6ad8f50809baadecc823332ca660e2e54e8a3ed8",
+   "subject": "fifo: register full flag to ease in_ready timing",
+   "author": "dev-a",
+   "category": "RTL",
+   "files": [
+    "rtl/fifo.v"
+   ],
+   "jobs": [
+    [
+     "fifo_fill_drain",
+     1
+    ],
+    [
+     "fifo_fill_drain",
+     2
+    ],
+    [
+     "fifo_fill_drain",
+     3
+    ],
+    [
+     "fifo_fill_drain",
+     4
+    ],
+    [
+     "fifo_fill_drain",
+     5
+    ],
+    [
+     "fifo_fill_drain",
+     6
+    ],
+    [
+     "fifo_fill_drain",
+     7
+    ],
+    [
+     "fifo_fill_drain",
+     8
+    ],
+    [
+     "fifo_fill_drain",
+     9
+    ],
+    [
+     "fifo_fill_drain",
+     10
+    ],
+    [
+     "fifo_fill_drain",
+     11
+    ],
+    [
+     "fifo_fill_drain",
+     12
+    ],
+    [
+     "fifo_fill_drain",
+     13
+    ],
+    [
+     "fifo_fill_drain",
+     14
+    ],
+    [
+     "fifo_fill_drain",
+     15
+    ],
+    [
+     "fifo_fill_drain",
+     16
+    ],
+    [
+     "fifo_fill_drain",
+     17
+    ],
+    [
+     "fifo_fill_drain",
+     18
+    ],
+    [
+     "fifo_fill_drain",
+     19
+    ],
+    [
+     "fifo_fill_drain",
+     20
+    ],
+    [
+     "fifo_backpressure",
+     1
+    ],
+    [
+     "fifo_backpressure",
+     2
+    ],
+    [
+     "fifo_backpressure",
+     4
+    ],
+    [
+     "fifo_backpressure",
+     5
+    ],
+    [
+     "fifo_backpressure",
+     7
+    ],
+    [
+     "fifo_backpressure",
+     9
+    ],
+    [
+     "fifo_backpressure",
+     11
+    ],
+    [
+     "fifo_backpressure",
+     13
+    ],
+    [
+     "fifo_backpressure",
+     17
+    ],
+    [
+     "fifo_backpressure",
+     20
+    ],
+    [
+     "pipe_e2e",
+     1
+    ],
+    [
+     "pipe_e2e",
+     3
+    ],
+    [
+     "pipe_e2e",
+     4
+    ],
+    [
+     "pipe_e2e",
+     5
+    ],
+    [
+     "pipe_e2e",
+     6
+    ],
+    [
+     "pipe_e2e",
+     8
+    ],
+    [
+     "pipe_e2e",
+     11
+    ],
+    [
+     "pipe_e2e",
+     13
+    ],
+    [
+     "pipe_e2e",
+     15
+    ],
+    [
+     "pipe_e2e",
+     17
+    ],
+    [
+     "pipe_e2e",
+     19
+    ],
+    [
+     "pipe_e2e",
+     20
+    ],
+    [
+     "pipe_burst",
+     1
+    ],
+    [
+     "pipe_burst",
+     2
+    ],
+    [
+     "pipe_burst",
+     3
+    ],
+    [
+     "pipe_burst",
+     4
+    ],
+    [
+     "pipe_burst",
+     5
+    ],
+    [
+     "pipe_burst",
+     6
+    ],
+    [
+     "pipe_burst",
+     7
+    ],
+    [
+     "pipe_burst",
+     8
+    ],
+    [
+     "pipe_burst",
+     9
+    ],
+    [
+     "pipe_burst",
+     10
+    ],
+    [
+     "pipe_burst",
+     11
+    ],
+    [
+     "pipe_burst",
+     12
+    ],
+    [
+     "pipe_burst",
+     13
+    ],
+    [
+     "pipe_burst",
+     14
+    ],
+    [
+     "pipe_burst",
+     15
+    ],
+    [
+     "pipe_burst",
+     16
+    ],
+    [
+     "pipe_burst",
+     17
+    ],
+    [
+     "pipe_burst",
+     18
+    ],
+    [
+     "pipe_burst",
+     19
+    ],
+    [
+     "pipe_burst",
+     20
+    ]
+   ],
+   "tests": {
+    "fifo_fill_drain": 20,
+    "fifo_backpressure": 10,
+    "pipe_e2e": 12,
+    "pipe_burst": 20
+   },
+   "signatures": {
+    "ERROR [ASSERT] fifo overflow: push accepted with count=<n>": 30,
+    "ERROR [SCB] acc mismatch: exp=<n> got=<n> (output #<n>)": 32
+   },
+   "repro": {
+    "test": "fifo_fill_drain",
+    "seed": 1,
+    "bisect": [
+     [
+      "77c94e93baebb1932d9ef3c64bb170ced6be2d46",
+      false
+     ],
+     [
+      "a2cea5d48dd6ca65e42df3efb65d10b31c6f8d3b",
+      true
+     ],
+     [
+      "6ad8f50809baadecc823332ca660e2e54e8a3ed8",
+      true
+     ],
+     [
+      "26bdec114a1382c86910e575dc9f206194248400",
+      false
+     ]
+    ],
+    "fail_ps": 125000,
+    "error": "ERROR [ASSERT] fifo overflow: push accepted with count=<n>"
+   },
+   "waves": {
+    "compared": 58,
+    "diverging": 13,
+    "horizon_ps": 125000,
+    "first": [
+     {
+      "signal": "tb.dut.full",
+      "time_ps": 115000,
+      "kind": "wire"
+     },
+     {
+      "signal": "tb.dut.in_ready",
+      "time_ps": 115000,
+      "kind": "wire"
+     },
+     {
+      "signal": "tb.dut.u_fifo.do_push",
+      "time_ps": 115000,
+      "kind": "wire"
+     },
+     {
+      "signal": "tb.dut.u_fifo.full",
+      "time_ps": 115000,
+      "kind": "wire"
+     }
+    ],
+    "good_vcd": "build/report/waves/fifo_fill_drain.1.26bdec11.pass.vcd",
+    "bad_vcd": "build/report/waves/fifo_fill_drain.1.6ad8f508.fail.vcd"
+   },
+   "hunks": [
+    {
+     "file": "rtl/fifo.v",
+     "start": 20,
+     "end": 23,
+     "added": [
+      "  // full is registered so in_ready no longer sits on the count compare path",
+      "  reg full_r;",
+      "  always @(posedge clk) full_r <= rst ? 1'b0 : (count == DEPTH);",
+      "  assign full  = full_r;"
+     ],
+     "removed": [
+      "  assign full  = (count == DEPTH);"
+     ],
+     "evidence": "drives tb.dut.u_fifo.full, which first differs at 115 ns",
+     "key": [
+      115000,
+      false,
+      true
+     ]
+    },
+    {
+     "file": "rtl/fifo.v",
+     "start": 29,
+     "end": 30,
+     "added": [
+      "  wire [AW-1:0] raddr = rptr;",
+      "  assign dout = mem[raddr];"
+     ],
+     "removed": [
+      "  assign dout = mem[rptr];"
+     ],
+     "evidence": "drives tb.dut.u_fifo.dout, which first differs at 125 ns",
+     "key": [
+      125000,
+      false,
+      true
+     ]
+    }
+   ]
+  },
+  {
+   "culprit": "67ed9c86cd39904b11c10e3c17bf8583377aceb2",
+   "subject": "arb: hold pointer when top requester wins (saves a mux leg)",
+   "author": "dev-c",
+   "category": "RTL",
+   "files": [
+    "rtl/arb.v"
+   ],
+   "jobs": [
+    [
+     "arb_order",
+     1
+    ],
+    [
+     "arb_order",
+     2
+    ],
+    [
+     "arb_order",
+     3
+    ],
+    [
+     "arb_order",
+     4
+    ],
+    [
+     "arb_order",
+     5
+    ],
+    [
+     "arb_order",
+     6
+    ],
+    [
+     "arb_order",
+     7
+    ],
+    [
+     "arb_order",
+     8
+    ],
+    [
+     "arb_order",
+     9
+    ],
+    [
+     "arb_order",
+     10
+    ],
+    [
+     "arb_order",
+     11
+    ],
+    [
+     "arb_order",
+     12
+    ],
+    [
+     "arb_order",
+     13
+    ],
+    [
+     "arb_order",
+     14
+    ],
+    [
+     "arb_order",
+     15
+    ],
+    [
+     "arb_order",
+     16
+    ],
+    [
+     "arb_order",
+     17
+    ],
+    [
+     "arb_order",
+     18
+    ],
+    [
+     "arb_order",
+     19
+    ],
+    [
+     "arb_order",
+     20
+    ],
+    [
+     "arb_saturate",
+     1
+    ],
+    [
+     "arb_saturate",
+     2
+    ],
+    [
+     "arb_saturate",
+     3
+    ],
+    [
+     "arb_saturate",
+     4
+    ],
+    [
+     "arb_saturate",
+     5
+    ],
+    [
+     "arb_saturate",
+     6
+    ],
+    [
+     "arb_saturate",
+     7
+    ],
+    [
+     "arb_saturate",
+     8
+    ],
+    [
+     "arb_saturate",
+     9
+    ],
+    [
+     "arb_saturate",
+     10
+    ],
+    [
+     "arb_saturate",
+     11
+    ],
+    [
+     "arb_saturate",
+     12
+    ],
+    [
+     "arb_saturate",
+     13
+    ],
+    [
+     "arb_saturate",
+     14
+    ],
+    [
+     "arb_saturate",
+     15
+    ],
+    [
+     "arb_saturate",
+     16
+    ],
+    [
+     "arb_saturate",
+     17
+    ],
+    [
+     "arb_saturate",
+     18
+    ],
+    [
+     "arb_saturate",
+     19
+    ],
+    [
+     "arb_saturate",
+     20
+    ],
+    [
+     "arb_random",
+     1
+    ],
+    [
+     "arb_random",
+     5
+    ],
+    [
+     "arb_random",
+     7
+    ],
+    [
+     "arb_random",
+     9
+    ],
+    [
+     "arb_random",
+     13
+    ],
+    [
+     "arb_random",
+     17
+    ],
+    [
+     "arb_random",
+     18
+    ],
+    [
+     "arb_random",
+     20
+    ]
+   ],
+   "tests": {
+    "arb_order": 20,
+    "arb_saturate": 20,
+    "arb_random": 8
+   },
+   "signatures": {
+    "ERROR [ARB] grant order mismatch: exp=<n> got=<n>": 20,
+    "ERROR [ARB] starvation: req[<n>] waited <n> cycles": 28
+   },
+   "repro": {
+    "test": "arb_order",
+    "seed": 1,
+    "bisect": [
+     [
+      "77c94e93baebb1932d9ef3c64bb170ced6be2d46",
+      false
+     ],
+     [
+      "a2cea5d48dd6ca65e42df3efb65d10b31c6f8d3b",
+      false
+     ],
+     [
+      "9098ea83c454cf70d96e2611046a0f6cd4f55381",
+      false
+     ],
+     [
+      "67ed9c86cd39904b11c10e3c17bf8583377aceb2",
+      true
+     ]
+    ],
+    "fail_ps": 85000,
+    "error": "ERROR [ARB] grant order mismatch: exp=<n> got=<n>"
+   },
+   "waves": {
+    "compared": 59,
+    "diverging": 4,
+    "horizon_ps": 85000,
+    "first": [
+     {
+      "signal": "tb.dut.u_arb.last",
+      "time_ps": 65000,
+      "kind": "reg"
+     },
+     {
+      "signal": "tb.dut.u_arb.gnt",
+      "time_ps": 75000,
+      "kind": "reg"
+     },
+     {
+      "signal": "tb.dut.u_arb.idx",
+      "time_ps": 75000,
+      "kind": "reg"
+     },
+     {
+      "signal": "tb.dut.gnt",
+      "time_ps": 75000,
+      "kind": "wire"
+     }
+    ],
+    "good_vcd": "build/report/waves/arb_order.1.9098ea83.pass.vcd",
+    "bad_vcd": "build/report/waves/arb_order.1.67ed9c86.fail.vcd"
+   },
+   "hunks": [
+    {
+     "file": "rtl/arb.v",
+     "start": 24,
+     "end": 24,
+     "added": [
+      "          if (idx != 2'd3) last <= idx;"
+     ],
+     "removed": [
+      "          last     <= idx;"
+     ],
+     "evidence": "drives tb.dut.u_arb.last, which first differs at 65 ns",
+     "key": [
+      65000,
+      false,
+      false
+     ]
+    },
+    {
+     "file": "rtl/arb.v",
+     "start": 18,
+     "end": 18,
+     "added": [
+      "      gnt   <= {4{1'b0}};"
+     ],
+     "removed": [
+      "      gnt   <= 4'b0000;"
+     ],
+     "evidence": "drives tb.dut.u_arb.gnt, which first differs at 75 ns",
+     "key": [
+      75000,
+      false,
+      false
+     ]
+    }
+   ]
+  },
+  {
+   "culprit": "a2cea5d48dd6ca65e42df3efb65d10b31c6f8d3b",
+   "subject": "mac: merge overflow detect into one xor, rename prod to mult",
+   "author": "dev-b",
+   "category": "RTL",
+   "files": [
+    "rtl/mac.v"
+   ],
+   "jobs": [
+    [
+     "pipe_throughput",
+     5
+    ],
+    [
+     "mac_sat_neg",
+     1
+    ],
+    [
+     "mac_sat_neg",
+     2
+    ],
+    [
+     "mac_sat_neg",
+     3
+    ],
+    [
+     "mac_sat_neg",
+     4
+    ],
+    [
+     "mac_sat_neg",
+     5
+    ],
+    [
+     "mac_sat_neg",
+     6
+    ],
+    [
+     "mac_sat_neg",
+     7
+    ],
+    [
+     "mac_sat_neg",
+     8
+    ],
+    [
+     "mac_sat_neg",
+     9
+    ],
+    [
+     "mac_sat_neg",
+     10
+    ],
+    [
+     "mac_sat_neg",
+     11
+    ],
+    [
+     "mac_sat_neg",
+     12
+    ],
+    [
+     "mac_sat_neg",
+     13
+    ],
+    [
+     "mac_sat_neg",
+     14
+    ],
+    [
+     "mac_sat_neg",
+     15
+    ],
+    [
+     "mac_sat_neg",
+     16
+    ],
+    [
+     "mac_sat_neg",
+     17
+    ],
+    [
+     "mac_sat_neg",
+     18
+    ],
+    [
+     "mac_sat_neg",
+     19
+    ],
+    [
+     "mac_sat_neg",
+     20
+    ],
+    [
+     "mac_random",
+     5
+    ],
+    [
+     "mac_random",
+     6
+    ],
+    [
+     "mac_random",
+     18
+    ]
+   ],
+   "tests": {
+    "pipe_throughput": 1,
+    "mac_sat_neg": 20,
+    "mac_random": 3
+   },
+   "signatures": {
+    "ERROR [SCB] acc mismatch: exp=<n> got=<n> (output #<n>)": 24
+   },
+   "repro": {
+    "test": "mac_sat_neg",
+    "seed": 8,
+    "bisect": [
+     [
+      "77c94e93baebb1932d9ef3c64bb170ced6be2d46",
+      false
+     ],
+     [
+      "a2cea5d48dd6ca65e42df3efb65d10b31c6f8d3b",
+      true
+     ],
+     [
+      "6ad8f50809baadecc823332ca660e2e54e8a3ed8",
+      false
+     ],
+     [
+      "6cc6e35e1487dcc9691841a418a14b560a06483c",
+      false
+     ]
+    ],
+    "fail_ps": 190000,
+    "error": "ERROR [SCB] acc mismatch: exp=<n> got=<n> (output #<n>)"
+   },
+   "waves": {
+    "compared": 57,
+    "diverging": 3,
+    "horizon_ps": 190000,
+    "first": [
+     {
+      "signal": "tb.dut.u_mac.acc",
+      "time_ps": 185000,
+      "kind": "reg"
+     },
+     {
+      "signal": "tb.dut.out_acc",
+      "time_ps": 185000,
+      "kind": "wire"
+     },
+     {
+      "signal": "tb.dut.u_mac.sum",
+      "time_ps": 185000,
+      "kind": "wire"
+     }
+    ],
+    "good_vcd": "build/report/waves/mac_sat_neg.8.6cc6e35e.pass.vcd",
+    "bad_vcd": "build/report/waves/mac_sat_neg.8.a2cea5d4.fail.vcd"
+   },
+   "hunks": [
+    {
+     "file": "rtl/mac.v",
+     "start": 30,
+     "end": 31,
+     "added": [
+      "      acc   <= ovf ? MAXV : sum[AW-1:0];",
+      "      sat   <= ovf;"
+     ],
+     "removed": [
+      "      acc   <= ovf_pos ? MAXV : ovf_neg ? MINV : sum[AW-1:0];",
+      "      sat   <= ovf_pos || ovf_neg;"
+     ],
+     "evidence": "drives tb.dut.u_mac.acc, which first differs at 185 ns",
+     "key": [
+      185000,
+      false,
+      false
+     ]
+    },
+    {
+     "file": "rtl/mac.v",
+     "start": 18,
+     "end": 19,
+     "added": [
+      "  wire signed [15:0] mult = a * b;",
+      "  wire signed [AW:0] sum  = acc + mult;"
+     ],
+     "removed": [
+      "  wire signed [15:0] prod = a * b;",
+      "  wire signed [AW:0] sum  = acc + prod;"
+     ],
+     "evidence": "drives tb.dut.u_mac.sum, which first differs at 185 ns",
+     "key": [
+      185000,
+      false,
+      true
+     ]
+    },
+    {
+     "file": "rtl/mac.v",
+     "start": 22,
+     "end": 22,
+     "added": [
+      "  wire ovf = sum[AW] ^ sum[AW-1];"
+     ],
+     "removed": [
+      "  wire ovf_pos = !sum[AW] &&  sum[AW-1];",
+      "  wire ovf_neg =  sum[AW] && !sum[AW-1];"
+     ],
+     "evidence": "reads tb.dut.u_mac.sum, which first differs at 185 ns",
+     "key": [
+      185000,
+      true,
+      true
+     ]
+    }
+   ]
+  },
+  {
+   "culprit": "c808be13e5740f1dfce1df3e215223bf84125c6d",
+   "subject": "tb: model clear/enable priority per review comment",
+   "author": "dv-b",
+   "category": "testbench",
+   "files": [
+    "tb/tb.v"
+   ],
+   "jobs": [
+    [
+     "mac_clear",
+     1
+    ],
+    [
+     "mac_clear",
+     3
+    ],
+    [
+     "mac_clear",
+     6
+    ],
+    [
+     "mac_clear",
+     9
+    ],
+    [
+     "mac_clear",
+     10
+    ],
+    [
+     "mac_clear",
+     11
+    ],
+    [
+     "mac_clear",
+     12
+    ],
+    [
+     "mac_clear",
+     15
+    ],
+    [
+     "mac_clear",
+     16
+    ],
+    [
+     "mac_clear",
+     17
+    ],
+    [
+     "mac_clear",
+     18
+    ],
+    [
+     "mac_clear",
+     19
+    ]
+   ],
+   "tests": {
+    "mac_clear": 12
+   },
+   "signatures": {
+    "ERROR [SCB] acc mismatch: exp=<n> got=<n> (output #<n>)": 12
+   },
+   "repro": {
+    "test": "mac_clear",
+    "seed": 3,
+    "bisect": [
+     [
+      "77c94e93baebb1932d9ef3c64bb170ced6be2d46",
+      false
+     ],
+     [
+      "a2cea5d48dd6ca65e42df3efb65d10b31c6f8d3b",
+      false
+     ],
+     [
+      "9098ea83c454cf70d96e2611046a0f6cd4f55381",
+      true
+     ],
+     [
+      "c808be13e5740f1dfce1df3e215223bf84125c6d",
+      true
+     ]
+    ],
+    "fail_ps": 270000,
+    "error": "ERROR [SCB] acc mismatch: exp=<n> got=<n> (output #<n>)"
+   },
+   "waves": {
+    "compared": 59,
+    "diverging": 0,
+    "horizon_ps": 270000,
+    "first": [],
+    "good_vcd": "build/report/waves/mac_clear.3.a2cea5d4.pass.vcd",
+    "bad_vcd": "build/report/waves/mac_clear.3.c808be13.fail.vcd"
+   },
+   "hunks": [
+    {
+     "file": "tb/tb.v",
+     "start": 81,
+     "end": 81,
+     "added": [
+      "    if (clear && !dut.mac_en) begin"
+     ],
+     "removed": [
+      "    if (clear) begin"
+     ],
+     "evidence": null,
+     "key": null
+    },
+    {
+     "file": "tb/tb.v",
+     "start": 82,
+     "end": 82,
+     "added": [],
+     "removed": [
+      "      if (dut.mac_en) qh = qh + 1;        // item consumed and dropped: clear wins"
+     ],
+     "evidence": null,
+     "key": null
+    }
+   ]
+  }
+ ],
+ "commits_in_range": 8,
+ "extra_sims": 615,
+ "seconds": 1.9
+}
