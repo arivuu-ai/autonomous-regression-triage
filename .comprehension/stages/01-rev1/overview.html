@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Autonomous-Regression-Triage: state at rev1</title>
+<style>
+  :root {
+    --surface: #ffffff; --surface-2: #f6f6f6; --ink: #0b0b0b; --ink-2: #5a5a5a;
+    --hair: #e7e7e7; --axis: #c2c2c2;
+    --good: #0aac23; --warning: #fbb315; --critical: #dc3c3d;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --surface: #191919; --surface-2: #232323; --ink: #f2f2f2; --ink-2: #a8a8a8;
+            --hair: #303030; --axis: #6a6a6a; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+         background: var(--surface); color: var(--ink); }
+  .page { max-width: 1040px; margin: 0 auto; padding: 28px 24px 56px; }
+  h1 { font-size: 24px; margin: 0 0 2px; font-weight: 650; text-wrap: balance; }
+  h2 { font-size: 13px; margin: 40px 0 12px; color: var(--ink-2); font-weight: 600;
+       text-transform: uppercase; letter-spacing: .06em; }
+  .meta { color: var(--ink-2); font-size: 13px; }
+  .lede { font-size: 18px; line-height: 1.45; margin: 18px 0 0; max-width: 70ch; }
+  .todo { color: var(--ink-2); font-style: italic; }
+  .tiles { display: flex; flex-wrap: wrap; gap: 12px 36px; margin-top: 22px; }
+  .tile b { font-size: 24px; font-weight: 600; display: block; font-variant-numeric: tabular-nums; }
+  .tile span { color: var(--ink-2); font-size: 12px; }
+  #picture { position: relative; overflow-x: auto; }
+  #arrows { position: absolute; left: 0; top: 0; pointer-events: none; }
+  #arrows path { fill: none; stroke: var(--axis); stroke-width: 1.5; }
+  #arrows path.on { stroke: var(--ink); stroke-width: 2; }
+  .layer { display: flex; justify-content: center; gap: 20px; margin-bottom: 44px; position: relative; }
+  .layer:last-child { margin-bottom: 0; }
+  .part { width: 220px; flex: none; background: var(--surface-2); border: 1px solid var(--hair);
+          border-radius: 10px; padding: 12px 14px; cursor: default; }
+  .part.dim { opacity: .35; }
+  .part h3 { margin: 0 0 4px; font-size: 15px; }
+  .part p { margin: 0; font-size: 13px; line-height: 1.4; }
+  code { font: 0.92em ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--surface-2); padding: 0 3px; border-radius: 3px; }
+  .part code { background: var(--hair); }
+  .part .foot { margin-top: 8px; color: var(--ink-2); font-size: 12px; }
+  .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; }
+  .dot.untracked { border: 1.5px solid var(--axis); }
+  .dot.green { background: var(--good); } .dot.amber { background: var(--warning); } .dot.red { background: var(--critical); }
+  .stale { display: block; margin-top: 6px; font-size: 12px; color: var(--ink-2); }
+  .legend { color: var(--ink-2); font-size: 12px; margin: 0 0 18px; display: flex; flex-wrap: wrap; gap: 4px 18px; }
+  ol.flow { list-style: none; counter-reset: step; padding: 0; margin: 0; display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; }
+  ol.flow li { counter-increment: step; border-top: 2px solid var(--axis); padding-top: 8px; font-size: 14px; }
+  ol.flow li::before { content: counter(step); display: block; font-weight: 600; color: var(--ink-2); font-size: 12px; }
+  .cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 24px; }
+  .cols h3 { font-size: 14px; margin: 0 0 6px; }
+  .cols ul { margin: 0; padding-left: 18px; font-size: 14px; }
+  .cols li { margin-bottom: 4px; }
+  .note { margin-top: 28px; color: var(--ink-2); font-size: 13px; }
+</style>
+</head>
+<body>
+<div class="page">
+  <h1 id="title"></h1>
+  <div class="meta" id="meta"></div>
+  <p class="lede" id="lede"></p>
+  <div class="tiles" id="tiles"></div>
+
+  <h2>The picture</h2>
+  <div class="legend">
+    <span>An arrow means "uses"; uses implied by a longer route are hidden until you hover a part.</span>
+    <span><i class="dot green"></i>owned</span><span><i class="dot amber"></i>partly owned</span>
+    <span><i class="dot red"></i>unowned</span><span><i class="dot untracked"></i>not gated</span>
+  </div>
+  <div id="picture"><svg id="arrows"><defs><marker id="tip" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" style="fill:var(--axis);stroke:none"/></marker></defs></svg></div>
+
+  <h2>How it flows</h2>
+  <ol class="flow" id="flow"></ol>
+
+  <h2>Where it stands</h2>
+  <div class="cols">
+    <div><h3>Works</h3><ul id="works"></ul></div>
+    <div><h3>Not built yet</h3><ul id="not_yet"></ul></div>
+    <div><h3>Risks and open questions</h3><ul id="risks"></ul></div>
+  </div>
+  <p class="note" id="note"></p>
+</div>
+<script>
+const OV = {"project": "Autonomous-Regression-Triage", "stage": "rev1", "date": "2026-12-15", "summary": "A prototype that takes a failed nightly RTL regression, sorts the failures by the commit that caused them, and asks a language model for a fix that is kept only if a full rerun of the nightly agrees. It runs end to end on two synthetic Verilog designs with seeded bugs, using local models through Ollama or Claude through the API, and has a 26-bug benchmark that scores each model's fixes a second time on checks the acceptance rerun never saw.", "parts": {"bench": {"modules": ["bench"], "functions": 15, "critical": 0, "owned": 0, "state": "untracked", "signals": ["io", "swallows_errors"], "doc": "Fix benchmark: one seeded bug per commit history, each run through the same", "untested": 0, "uses": ["fix", "history", "regress", "scenarios", "sim"], "deps": [], "hash": "0b6750cade83", "shows": ["fix", "history", "scenarios"], "purpose": "Builds one commit history per seeded bug, runs one model over all of them, and re-checks every accepted fix on held-out seeds.", "stale": false, "label": "not gated"}, "scenarios": {"modules": ["scenarios"], "functions": 6, "critical": 0, "owned": 0, "state": "untracked", "signals": [], "doc": "Bug catalogue for the fix benchmark. Each scenario is one seeded bug in its", "untested": 0, "uses": [], "deps": [], "hash": "29211b239e0f", "shows": [], "purpose": "The catalogue of 26 seeded bugs and 10 harmless commits for the benchmark design, each with a reference fix.", "stale": false, "label": "not gated"}, "build_explainer": {"modules": ["build_explainer"], "functions": 22, "critical": 0, "owned": 0, "state": "untracked", "signals": [], "doc": "Build docs/regression-triage-explainer.pdf. Run: python3 docs/build_explainer.py", "untested": 0, "uses": [], "deps": ["reportlab"], "hash": "c197f051a331", "shows": [], "purpose": "Generates the 19-page PDF explainer of the problem, the pipeline and the benchmark results with ReportLab.", "stale": false, "label": "not gated"}, "fix": {"modules": ["fix"], "functions": 12, "critical": 0, "owned": 0, "state": "untracked", "signals": ["io", "mutates_state"], "doc": "Stage 3: an LLM agent proposes a fix per root-cause cluster and the fix is", "untested": 0, "uses": ["regress", "sim"], "deps": ["anthropic", "pydantic"], "hash": "293eaf24f910", "shows": ["regress"], "purpose": "Asks a model tier for search-and-replace edits per failure cluster, reruns the whole nightly on them, and accepts, retries or escalates.", "stale": false, "label": "not gated"}, "history": {"modules": ["history"], "functions": 4, "critical": 0, "owned": 0, "state": "untracked", "signals": ["io"], "doc": "Build a synthetic commit history on top of design/: benign commits, three RTL", "untested": 0, "uses": [], "deps": [], "hash": "05424693656d", "shows": [], "purpose": "Turns a clean design plus a list of patches into a git history, and records which commit holds which bug.", "stale": false, "label": "not gated"}, "regress": {"modules": ["regress"], "functions": 2, "critical": 0, "owned": 0, "state": "untracked", "signals": ["io"], "doc": "Run the nightly regression at HEAD. Writes one log per job plus results.json.", "untested": 0, "uses": ["sim"], "deps": [], "hash": "1f1b4efee7f9", "shows": ["sim"], "purpose": "Runs every test and seed at the newest commit, writes one log per job, and injects a few fake farm failures.", "stale": false, "label": "not gated"}, "score": {"modules": ["score"], "functions": 1, "critical": 0, "owned": 0, "state": "untracked", "signals": ["io"], "doc": "Score the triage output against ground truth it never saw.", "untested": 0, "uses": ["history", "sim"], "deps": [], "hash": "910a8f91a4f4", "shows": ["history", "sim"], "purpose": "Checks the four-bug demo's triage output against the recorded ground truth; it does not work on benchmark histories.", "stale": false, "label": "not gated"}, "sim": {"modules": ["sim"], "functions": 7, "critical": 0, "owned": 0, "state": "untracked", "signals": ["io", "mutates_state"], "doc": "Check out a commit, compile it once, run one test. Also the repro CLI:", "untested": 0, "uses": [], "deps": [], "hash": "3e267873f371", "shows": [], "purpose": "Checks out a commit, compiles it once with Icarus Verilog, and runs one test and seed; a job passes if its log says so.", "stale": false, "label": "not gated"}, "trace": {"modules": ["trace"], "functions": 6, "critical": 0, "owned": 0, "state": "untracked", "signals": ["io"], "doc": "Render one self-contained HTML trace of a triage run: what was observed,", "untested": 0, "uses": ["fix", "sim"], "deps": [], "hash": "4f77ba4d2299", "shows": ["fix"], "purpose": "Renders one HTML page showing what was observed, which reruns were made, what the model proposed and what the gate decided.", "stale": false, "label": "not gated"}, "triage": {"modules": ["triage"], "functions": 11, "critical": 0, "owned": 0, "state": "untracked", "signals": ["io"], "doc": "Regression triage, stages 0-2.", "untested": 0, "uses": ["sim", "vcd"], "deps": [], "hash": "358a3152b9b8", "shows": ["sim", "vcd"], "purpose": "Separates farm failures from real ones, bisects each real failure to its first-bad commit, and ranks that commit's changed hunks.", "stale": false, "label": "not gated"}, "vcd": {"modules": ["vcd"], "functions": 3, "critical": 0, "owned": 0, "state": "untracked", "signals": ["io"], "doc": "Minimal VCD reader and a pass-vs-fail waveform comparison.", "untested": 0, "uses": [], "deps": [], "hash": "760a53ceaadb", "shows": [], "purpose": "Reads two waveform dumps of the same test and reports which signals differ first, and when.", "stale": false, "label": "not gated"}}, "rows": [["bench", "build_explainer", "score", "trace", "triage"], ["fix", "history", "scenarios", "vcd"], ["regress"], ["sim"]], "flow": ["history builds a git repository from a clean design and a list of commits, some of which carry a seeded bug, and records the last good commit and the newest one.", "regress runs every test on every seed at the newest commit and writes a log and a pass or fail result per job.", "triage sets aside jobs that died from a farm problem and retries them once, then bisects each remaining failure over the commits since the last good nightly and groups failures by first-bad commit.", "For each group, triage reruns the shortest failing job on the culprit and on its parent with waveforms on, and ranks the culprit's changed hunks by how early the signals they touch diverge.", "fix sends that evidence and the current source to the first model tier, applies the returned edits to a copy of the source, and reruns the whole nightly: the fix is accepted only if every failure in the group passes and no other job changes result.", "A rejected fix goes back to the same model with the simulator output, up to three attempts, and then to the next tier; bench repeats all of this once per seeded bug and re-checks each accepted fix on 250 held-out jobs."], "works": ["Triage on the four-bug demo design: run on 2026-12-11, it found 146 real failures, grouped them into 4 commits, and ranked the buggy hunk first in all four.", "Fixing the four-bug demo with local models first: with qwen4:35b-a3b then Claude, the local model fixed all four on the first attempt and all 260 jobs passed with the fixes combined; with a 9B model in front, the three tiers shared the four fixes.", "Benchmark build and validation: all 26 scenarios build, triage blames the seeded commit in each, every reference fix passes the gate and the held-out jobs, and a plain revert is rejected, does not compile or does not apply in all four trap scenarios.", "Benchmark run with qwen4:35b-a3b on CPU: 23 of 26 bugs fixed in the first run and the other 3 in a rerun with a larger output budget and context window, so 26 of 26, all on the first attempt and all sound on the second check.", "Benchmark run with qwen3.5:9b on CPU: 16 of 26 bugs fixed with a 6144-token output budget and 17 of 26 with the 8192 tokens Qwen 4 first had, all sound on the second check; 7 of the 9 remaining failures still ran out of output.", "The retry path, with a scripted stand-in for a model: two rejected proposals followed by an accepted third on one benchmark bug.", "Streaming with idle and total timeouts for local models: timeouts fired during the benchmark run and the run carried on to the next bug.", "Recovery from a rejection by a live model, once: on top_tidy_signed the 9B model's first edit did not match the source, it was told so, and its second attempt was accepted and sound.", "Rerun of the 9B model's 9 unfixed bugs with a 32768-token context (CPU, same server): none fixed; 4 still hit the length limit, 1 had three attempts rejected, 4 timed out at 3600 s, so its failures are not a context-window artefact."], "not_yet": ["There are no automated tests. Everything under 'works' was run by hand or by the benchmark, and the comprehension tool finds no function that a test executes.", "No Claude results on the benchmark: every API request on 2026-12-11 was refused for lack of credit.", "No live model has recovered from a simulation rejection on the benchmark: the one recovery so far followed an edit that did not apply, and the one bug where simulation rejected a fix (event_bundle, 9B) was never fixed.", "Only synthetic designs, the Icarus simulator, and farm failures that the regression script injects itself. Nothing has run on a real design, a commercial simulator or a real compute farm.", "The trace page reads only the untagged fix results of the demo and its gate self-test is written for the demo's MAC bug; it does not cover benchmark runs.", "Local models run on CPU only; GPU inference crashed the graphics card twice and the cause is not diagnosed."], "risks": ["Assumes a job's result depends only on commit, test and seed; if a failure is intermittent, bisection lands on the wrong commit and the gate's 'no other job changed' comparison rejects good fixes.", "Assumes each failure has a single passing-to-failing point in the commit range; if a bug is introduced, masked and reintroduced, bisection reports one of the commits and says nothing about the others.", "Assumes the text 'TEST PASSED' in a log means the test passed; for a testbench cluster the model may edit the testbench, and outside the benchmark nothing checks that a repaired checker still catches real bugs.", "Assumes every culprit commit touches only rtl/ or only tb/; if it touches both, the category is 'mixed' and the fix step silently confines edits to tb/.", "Assumes no simulation hangs; a run over 120 seconds raises an error that nothing catches, so one hanging test stops the stage instead of being reported as a failure.", "Assumes at least one of the six easy RTL bugs applies on top of a testbench fix; the benchmark skips any that do not apply without saying so, and if all were skipped the fix would be called sound with that check not run.", "Assumes outage errors keep their current wording; the benchmark decides whether to save a failure by matching phrases in the error text, so a reworded error would record an outage as a model failure.", "Assumes the build directory is set in the environment before any module is imported and sits inside the project folder; the job list and paths are fixed at import time."], "narrated": true, "stale_parts": [], "orphaned": [], "undescribed": [], "any_described": true, "debt": {"critical": 0, "owned": 0, "unowned": 0, "gaps": 0, "probes": 0, "correct": 0}, "traced": false};
+const NS = "http://www.w3.org/2000/svg";
+const $ = id => document.getElementById(id);
+// text in `backticks` becomes <code>; everything else stays plain text
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls;
+  if (text !== undefined) String(text).split("`").forEach((piece, i) => { if (!piece) return;
+    if (i % 2) { const c = document.createElement("code"); c.textContent = piece; e.append(c); } else e.append(piece); });
+  return e; };
+const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+const TODO = "Not described yet. The ce command only computes structure; open Claude Code in this project and say \"write the stage explainer for the stage I just cut\".";
+
+$("title").textContent = `${OV.project}: state at ${OV.stage}`;
+$("meta").textContent = `${OV.date} · structure and ownership computed from the code; descriptions written from that structure`;
+$("lede").textContent = OV.summary || TODO;
+if (!OV.summary) $("lede").className = "lede todo";
+const d = OV.debt, names = Object.keys(OV.parts);
+const tiles = [
+  [String(names.length), "parts"],
+  [String(names.reduce((n, k) => n + OV.parts[k].functions, 0)), "functions"],
+  [d.critical ? `${d.owned}/${d.critical}` : "–", "critical functions owned"],
+  [d.probes ? `${d.correct}/${d.probes}` : "–", "predictions correct"],
+  [String(d.gaps), "undefended lines found"],
+];
+$("tiles").replaceChildren(...tiles.map(([v, l]) => { const t = el("div", "tile"); t.append(el("b", "", v), el("span", "", l)); return t; }));
+
+const cards = {};
+for (const row of OV.rows) {
+  const layer = el("div", "layer");
+  for (const name of row) {
+    const p = OV.parts[name], card = el("div", "part");
+    card.append(el("h3", "", name));
+    const body = el("p", p.purpose ? "" : "todo", p.purpose || p.doc || "Not described yet.");
+    card.append(body);
+    if (p.stale) card.append(el("span", "stale", "⚠ code changed since this was written"));
+    const foot = el("div", "foot");
+    foot.append(el("i", "dot " + p.state));
+    foot.append(`${p.label}${p.critical ? ` (${p.owned}/${p.critical})` : ""} · ${plural(p.functions, "function")}`);
+    card.append(foot);
+    if (p.deps.length) card.append(el("div", "foot", "needs " + p.deps.join(", ")));
+    card.addEventListener("mouseenter", () => focus(name));
+    card.addEventListener("mouseleave", () => focus(null));
+    cards[name] = card; layer.append(card);
+  }
+  $("picture").append(layer);
+}
+
+function drawArrows(active) {
+  const svg = $("arrows"), box = $("picture").getBoundingClientRect();
+  [...svg.querySelectorAll("path.edge")].forEach(p => p.remove());
+  svg.setAttribute("width", $("picture").scrollWidth); svg.setAttribute("height", $("picture").scrollHeight);
+  for (const name of names) for (const used of (active === name ? OV.parts[name].uses : OV.parts[name].shows)) {
+    const a = cards[name].getBoundingClientRect(), b = cards[used].getBoundingClientRect();
+    const down = b.top >= a.bottom;
+    const x1 = a.left + a.width / 2 - box.left + $("picture").scrollLeft, x2 = b.left + b.width / 2 - box.left + $("picture").scrollLeft;
+    const y1 = (down ? a.bottom : a.top) - box.top, y2 = (down ? b.top : b.bottom) - box.top;
+    const mid = (y1 + y2) / 2, path = document.createElementNS(NS, "path");
+    path.setAttribute("d", `M${x1},${y1} C${x1},${mid} ${x2},${mid} ${x2},${y2}`);
+    path.setAttribute("class", "edge" + (active && (name === active || used === active) ? " on" : ""));
+    path.setAttribute("marker-end", "url(#tip)");
+    svg.append(path);
+  }
+}
+function focus(name) {
+  for (const k of names) {
+    const related = !name || k === name || OV.parts[name].uses.includes(k) || OV.parts[k].uses.includes(name);
+    cards[k].classList.toggle("dim", !related);
+  }
+  drawArrows(name);
+}
+const fill = (id, items) => $(id).replaceChildren(...(items.length ? items.map(t => el("li", "", t)) : [el("li", "todo", TODO)]));
+fill("flow", OV.flow); fill("works", OV.works); fill("not_yet", OV.not_yet); fill("risks", OV.risks);
+const notes = [];
+if (OV.stale_parts.length) notes.push("Descriptions that may be out of date because the code changed: " + OV.stale_parts.join(", ") + ".");
+if (!OV.traced) notes.push("No test run was available, so the picture comes from static analysis alone.");
+notes.push("For function-level detail open map.html; for the full fact list see the stage explainer.");
+$("note").textContent = notes.join(" ");
+drawArrows(null);
+window.addEventListener("resize", () => drawArrows(null));
+</script>
+</body>
+</html>

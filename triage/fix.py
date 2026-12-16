@@ -247,7 +247,7 @@ def ask_ollama(tier, messages):
     except (urllib.error.URLError, OSError, ValueError) as e:
         raise ModelError(f"could not reach Ollama at {base}: {e}")
     if data.get("done_reason") == "length":
-        raise ModelError(f"output hit the {LOCAL_MAX_OUT}-token cap without finishing")
+        raise ModelError(f"stopped at the length limit ({LOCAL_MAX_OUT}-token output cap or {LOCAL_CTX}-token context) without finishing")
     text = "".join(text)
     return text, text, data.get("prompt_eval_count", 0), data.get("eval_count", 0)
 

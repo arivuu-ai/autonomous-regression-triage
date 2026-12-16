@@ -191,7 +191,8 @@ def run_one(sid, tier, tag, redo):
             o = stage(sid, str(HERE / "bench.py"), "_oracle", sid, tag)
             out.update(json.loads(o.stdout.splitlines()[-1]))
     out["wall_seconds"] = round(time.time() - t0)
-    if out["attempts"] or not out.get("errors"):     # a tier that never answered is not a result; rerun it
+    infra = ("no complete reply", "sent nothing", "could not reach", "API error", "rate limited", "crashed", "closed the stream")
+    if not any(k in e for e in out.get("errors", []) for k in infra) or out["accepted"]:   # an outage is not a result; rerun it
         res.write_text(json.dumps(out, indent=1))
     return out
 

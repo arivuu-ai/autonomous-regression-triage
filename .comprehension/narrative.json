@@ -1,0 +1,86 @@
+{
+  "summary": "A prototype that takes a failed nightly RTL regression, sorts the failures by the commit that caused them, and asks a language model for a fix that is kept only if a full rerun of the nightly agrees. It runs end to end on two synthetic Verilog designs with seeded bugs, using local models through Ollama or Claude through the API, and has a 26-bug benchmark that scores each model's fixes a second time on checks the acceptance rerun never saw.",
+  "components": {
+    "bench": {
+      "purpose": "Builds one commit history per seeded bug, runs one model over all of them, and re-checks every accepted fix on held-out seeds.",
+      "hash": "0b6750cade83"
+    },
+    "scenarios": {
+      "purpose": "The catalogue of 26 seeded bugs and 10 harmless commits for the benchmark design, each with a reference fix.",
+      "hash": "29211b239e0f"
+    },
+    "fix": {
+      "purpose": "Asks a model tier for search-and-replace edits per failure cluster, reruns the whole nightly on them, and accepts, retries or escalates.",
+      "hash": "293eaf24f910"
+    },
+    "history": {
+      "purpose": "Turns a clean design plus a list of patches into a git history, and records which commit holds which bug.",
+      "hash": "05424693656d"
+    },
+    "regress": {
+      "purpose": "Runs every test and seed at the newest commit, writes one log per job, and injects a few fake farm failures.",
+      "hash": "1f1b4efee7f9"
+    },
+    "score": {
+      "purpose": "Checks the four-bug demo's triage output against the recorded ground truth; it does not work on benchmark histories.",
+      "hash": "910a8f91a4f4"
+    },
+    "sim": {
+      "purpose": "Checks out a commit, compiles it once with Icarus Verilog, and runs one test and seed; a job passes if its log says so.",
+      "hash": "3e267873f371"
+    },
+    "trace": {
+      "purpose": "Renders one HTML page showing what was observed, which reruns were made, what the model proposed and what the gate decided.",
+      "hash": "4f77ba4d2299"
+    },
+    "triage": {
+      "purpose": "Separates farm failures from real ones, bisects each real failure to its first-bad commit, and ranks that commit's changed hunks.",
+      "hash": "358a3152b9b8"
+    },
+    "vcd": {
+      "purpose": "Reads two waveform dumps of the same test and reports which signals differ first, and when.",
+      "hash": "760a53ceaadb"
+    },
+    "build_explainer": {
+      "purpose": "Generates the 19-page PDF explainer of the problem, the pipeline and the benchmark results with ReportLab.",
+      "hash": "c197f051a331"
+    }
+  },
+  "flow": [
+    "history builds a git repository from a clean design and a list of commits, some of which carry a seeded bug, and records the last good commit and the newest one.",
+    "regress runs every test on every seed at the newest commit and writes a log and a pass or fail result per job.",
+    "triage sets aside jobs that died from a farm problem and retries them once, then bisects each remaining failure over the commits since the last good nightly and groups failures by first-bad commit.",
+    "For each group, triage reruns the shortest failing job on the culprit and on its parent with waveforms on, and ranks the culprit's changed hunks by how early the signals they touch diverge.",
+    "fix sends that evidence and the current source to the first model tier, applies the returned edits to a copy of the source, and reruns the whole nightly: the fix is accepted only if every failure in the group passes and no other job changes result.",
+    "A rejected fix goes back to the same model with the simulator output, up to three attempts, and then to the next tier; bench repeats all of this once per seeded bug and re-checks each accepted fix on 250 held-out jobs."
+  ],
+  "works": [
+    "Triage on the four-bug demo design: run on 2026-12-11, it found 146 real failures, grouped them into 4 commits, and ranked the buggy hunk first in all four.",
+    "Fixing the four-bug demo with local models first: with qwen4:35b-a3b then Claude, the local model fixed all four on the first attempt and all 260 jobs passed with the fixes combined; with a 9B model in front, the three tiers shared the four fixes.",
+    "Benchmark build and validation: all 26 scenarios build, triage blames the seeded commit in each, every reference fix passes the gate and the held-out jobs, and a plain revert is rejected, does not compile or does not apply in all four trap scenarios.",
+    "Benchmark run with qwen4:35b-a3b on CPU: 23 of 26 bugs fixed in the first run and the other 3 in a rerun with a larger output budget and context window, so 26 of 26, all on the first attempt and all sound on the second check.",
+    "Benchmark run with qwen3.5:9b on CPU: 16 of 26 bugs fixed with a 6144-token output budget and 17 of 26 with the 8192 tokens Qwen 4 first had, all sound on the second check; 7 of the 9 remaining failures still ran out of output.",
+    "The retry path, with a scripted stand-in for a model: two rejected proposals followed by an accepted third on one benchmark bug.",
+    "Streaming with idle and total timeouts for local models: timeouts fired during the benchmark run and the run carried on to the next bug.",
+    "Recovery from a rejection by a live model, once: on top_tidy_signed the 9B model's first edit did not match the source, it was told so, and its second attempt was accepted and sound.",
+    "Rerun of the 9B model's 9 unfixed bugs with a 32768-token context (CPU, same server): none fixed; 4 still hit the length limit, 1 had three attempts rejected, 4 timed out at 3600 s, so its failures are not a context-window artefact."
+  ],
+  "not_yet": [
+    "There are no automated tests. Everything under 'works' was run by hand or by the benchmark, and the comprehension tool finds no function that a test executes.",
+    "No Claude results on the benchmark: every API request on 2026-12-11 was refused for lack of credit.",
+    "No live model has recovered from a simulation rejection on the benchmark: the one recovery so far followed an edit that did not apply, and the one bug where simulation rejected a fix (event_bundle, 9B) was never fixed.",
+    "Only synthetic designs, the Icarus simulator, and farm failures that the regression script injects itself. Nothing has run on a real design, a commercial simulator or a real compute farm.",
+    "The trace page reads only the untagged fix results of the demo and its gate self-test is written for the demo's MAC bug; it does not cover benchmark runs.",
+    "Local models run on CPU only; GPU inference crashed the graphics card twice and the cause is not diagnosed."
+  ],
+  "risks": [
+    "Assumes a job's result depends only on commit, test and seed; if a failure is intermittent, bisection lands on the wrong commit and the gate's 'no other job changed' comparison rejects good fixes.",
+    "Assumes each failure has a single passing-to-failing point in the commit range; if a bug is introduced, masked and reintroduced, bisection reports one of the commits and says nothing about the others.",
+    "Assumes the text 'TEST PASSED' in a log means the test passed; for a testbench cluster the model may edit the testbench, and outside the benchmark nothing checks that a repaired checker still catches real bugs.",
+    "Assumes every culprit commit touches only rtl/ or only tb/; if it touches both, the category is 'mixed' and the fix step silently confines edits to tb/.",
+    "Assumes no simulation hangs; a run over 120 seconds raises an error that nothing catches, so one hanging test stops the stage instead of being reported as a failure.",
+    "Assumes at least one of the six easy RTL bugs applies on top of a testbench fix; the benchmark skips any that do not apply without saying so, and if all were skipped the fix would be called sound with that check not run.",
+    "Assumes outage errors keep their current wording; the benchmark decides whether to save a failure by matching phrases in the error text, so a reworded error would record an outage as a model failure.",
+    "Assumes the build directory is set in the environment before any module is imported and sits inside the project folder; the job list and paths are fixed at import time."
+  ]
+}

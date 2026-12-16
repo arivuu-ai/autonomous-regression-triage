@@ -44,6 +44,80 @@ one signature, `acc mismatch`, covers three different root causes.
 - `triage/trace.py` writes `build/report/trace.html`: one self-contained page per run showing, for each root cause, what was observed, which experiments ran, what the model proposed and which checks gated it, plus a gate self-test with hand-written wrong fixes
 - `triage/sim.py` repro: `python3 triage/sim.py <sha> <test> <seed> [dump.vcd]`
 
+## Model tiers
+
+Stage 3 tries models cheapest first and escalates only when the gate rejects:
+
+    python3 triage/fix.py --tiers qwen4:35b-a3b,claude     # local first, Claude only on rejection
+    python3 triage/fix.py --tiers qwen4:35b-a3b            # frontier-off drill: nothing leaves the machine
+
+A tier is `claude` (Claude API), an Ollama model name, or `model@host:port` for a second Ollama
+server. Each tier gets three attempts with the gate's feedback, then the cluster moves to the
+next tier with a fresh conversation. Local calls are streamed and abandoned after `LOCAL_IDLE`
+seconds of silence or `LOCAL_TIMEOUT` seconds in total, so a stuck server costs minutes.
+`replay:<file>` is a scripted tier for testing the loop without a model.
+
+## Fix benchmark (`bench/`)
+
+The four-bug demo is too easy to compare models. `bench/` is a harder test of stage 3 alone:
+
+- `bench/design/` a larger design: skid buffers, FIFO, per-packet MAC, CRC, CSR block with
+  interrupts and counters, timer, arbiter (8 modules, 470 lines) and a testbench with 25 tests
+  and cycle-accurate reference models.
+- `bench/scenarios.py` 26 seeded bugs. Each gets its own commit history (benign commits around
+  one culprit), so a result on one bug is not confused by another.
+- `bench/bench.py build` builds every history, runs the nightly and triage, and checks that
+  triage blames the seeded commit, that a reference fix passes the gate, and whether a plain
+  `git revert` of the culprit would pass.
+- `bench/bench.py run --tier <tier> [--tag name]` runs one model against every bug;
+  `bench/bench.py report` writes `bench/build/report.md`.
+
+| Class | Bugs | What makes it hard |
+|---|---|---|
+| easy | 6 | one hunk; reverting it works |
+| subtle | 4 | as few as 3 failing jobs of 250, or the natural fix is not a revert |
+| noisy | 4 | one wrong line inside a 4-7 hunk refactor |
+| multifile | 3 | the commit, and the bug or its fix, span two files |
+| trap | 4 | a revert is rejected (the commit also fixed something), does not compile (a later commit depends on it), or the real bug is outside the diff |
+| tb | 5 | the checker is wrong, the design is right |
+
+The gate is the same as stage 3 (10 seeds x 25 tests). Because a gate can be passed by a fix
+that only fits the jobs it ran, each accepted fix is scored again as *sound* or not: it must
+pass 250 held-out jobs on seeds the gate never used, and a testbench fix must leave the
+checker judging six known RTL bugs exactly as the reference testbench does.
+
+Limits: the bugs were written by the same author as the checks, one bug per history, and the
+model is still handed the culprit commit. A pass rate here ranks models against each other on
+this design; it is not a pass rate on real RTL.
+
+### Results so far (local models, CPU only, 2026-12-14)
+
+| Class | Bugs | qwen3.5:9b | qwen4:35b-a3b |
+|---|---|---|---|
+| easy | 6 | 5 | 6 |
+| subtle | 4 | 3 | 4 |
+| noisy | 4 | 3 | 4 |
+| multifile | 3 | 1 | 3 |
+| trap | 4 | 3 | 4 |
+| tb | 5 | 2 | 5 |
+| all | 26 | 17 | 26 |
+
+Counts are fixes that were accepted and sound; neither model had a fix accepted that was not
+sound. Each column combines two runs, kept under separate tags in `bench/build/report.md`:
+
+- qwen4:35b-a3b fixed 23 at `LOCAL_MAX_OUT=8192 LOCAL_CTX=16384`. The other 3 (two stopped
+  at the length limit, one timed out) were fixed at `LOCAL_CTX=32768` with the output cap left
+  at 8192, using 4.7k-6.6k output tokens, so the context window, not the output cap, was the
+  limit. All 26 were first-attempt fixes.
+- qwen3.5:9b fixed 16 at `LOCAL_MAX_OUT=6144` and one more of its nine cap failures at 8192.
+  Of the 9 it did not fix, 7 ran out of output tokens and 2 had three attempts rejected.
+  Rerunning those 9 at `LOCAL_CTX=32768` (same server, CPU) fixed none: 4 still stopped at the
+  length limit, 1 had three attempts rejected, and 4 gave no complete reply within 3600 s.
+  Unlike Qwen 4, the 9B model's failures are not a context-window artefact.
+- One fix (qwen3.5:9b, `top_tidy_signed`) was accepted on a second attempt after an edit that
+  did not apply. No model has yet recovered after simulation rejected a fix.
+- No Claude column yet.
+
 ## What this does not show
 
 - The result is perfect because the setup is kind: tiny design, linear history, bugs that never mask each other, deterministic seeds, millisecond simulations. Treat it as a demonstration of the method, not a measurement.
