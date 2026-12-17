@@ -48,6 +48,21 @@ def run_vvp(vvp_file, test, seed, dump=None):
     return subprocess.run(cmd, capture_output=True, text=True, timeout=120).stdout
 
 
+def run_jobs(vvp_file, jobs, flaky=(), tries=8):
+    """{(test, seed): log} for every job. A job of a test known to be flaky counts as
+    failing only if it fails `tries` times in a row; the first passing log is kept."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    def one(ts):
+        for _ in range(tries if ts[0] in flaky else 1):
+            log = run_vvp(vvp_file, *ts)
+            if passed(log):
+                break
+        return log
+    with ThreadPoolExecutor(8) as ex:
+        return dict(zip(jobs, ex.map(one, jobs)))
+
+
 def run(sha, test, seed, dump=None):
     return run_vvp(snapshot(sha) / "sim.vvp", test, seed, dump)
 

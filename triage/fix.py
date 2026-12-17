@@ -11,6 +11,19 @@ The edits are applied to a copy of HEAD and the whole nightly is rerun:
   reject  = anything else; the model gets the compile error or failing jobs
             back and may try again (MAX_ATTEMPTS)
 
+Clusters are fixed in rounds. A fix that is rejected only because jobs it
+shares with another cluster still fail (two bugs on the same jobs, or one bug
+hiding another) can pass once the other cluster is fixed: after each round
+that accepts something, the rejected clusters are tried again on HEAD with the
+accepted fixes applied, first by re-checking the proposals they already have,
+then with a fresh conversation. Tests that triage found flaky count as failing
+only if they fail eight runs in a row, and are left out of the "no other job
+changed result" rule (a fix that broke a flaky test outright would go unseen).
+Before the gate rejects a fix because unrelated jobs changed, it reruns those
+jobs on both sides; a job that gives different answers on the same source
+marks its test flaky, which catches a flaky test that happened not to fail in
+the nightly itself.
+
 Edits are confined to rtl/ for RTL clusters and tb/ for testbench clusters, so
 an RTL bug cannot be "fixed" by weakening a checker. Requiring unrelated
 failures to keep failing guards against a testbench fix that stops checking.
@@ -24,6 +37,11 @@ ANTHROPIC_API_KEY) or the name of a model served by a local Ollama
 
     python3 fix.py --tiers qwen3.5:9b,claude     # local first, escalate
     python3 fix.py --tiers qwen3.5:9b            # frontier-off drill
+    python3 fix.py --blind ...                   # withhold the culprit commit and waveforms
+
+--blind measures how much stages 1-2 help the model: it still gets one
+cluster's failing jobs and the source, but not the first-bad commit, its diff,
+the ranked hunks or the waveform comparison, and its failing log is from HEAD.
 """
 import argparse, contextlib, difflib, json, os, re, shutil, subprocess, sys, threading, time, urllib.error, urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -44,6 +62,9 @@ MAX_ATTEMPTS = 3
 REPORT = sim.BUILD / "report"
 FIXDIR = sim.BUILD / "fix"
 JOBS = [(t, s) for t in regress.TESTS for s in regress.SEEDS]
+FLAKY = set()          # from triage.json, plus tests the gate sees flip
+RERUNS = 3
+MAX_ROUNDS = 4
 
 
 class Edit(BaseModel):
@@ -82,6 +103,26 @@ reviews every accepted fix, so use review_notes for anything they should check t
 cannot show, such as timing or area impact."""
 
 
+SYSTEM_BLIND = """You are the fix-proposal step of an automated regression triage pipeline for RTL \
+(Verilog) designs. A nightly regression has failures that earlier stages grouped as one root cause. \
+You receive the failing tests, their first error lines, one failing log, and the current source at HEAD. \
+You are not told which change caused the failures.
+
+Work out the root cause and propose a fix as exact search/replace edits against the HEAD source \
+shown. Each old_text must appear exactly once in its file, so include enough surrounding text to \
+be unique, and copy whitespace exactly.
+
+The edits are applied to a copy of HEAD and the full regression is rerun. A fix is accepted only \
+if every failing job in this group passes and no other job changes result, so a change that \
+hides the symptom or alters unrelated behaviour will be rejected and returned to you with the \
+simulator output.
+
+HEAD may contain other, unrelated bugs that other groups are handling; fix only this group's cause. \
+A human engineer reviews every accepted fix, so use review_notes for anything they should check \
+that simulation cannot show, such as timing or area impact."""
+BLIND = False
+
+
 def first_error(log):
     m = re.search(r"^(?:ERROR|FATAL).*$", log, re.M)
     return m.group(0) if m else "(no error line; did not reach TEST PASSED)"
@@ -90,6 +131,8 @@ def first_error(log):
 def evidence(n, c, head_dir):
     allowed = "rtl" if c["category"] == "RTL" else "tb"
     rep = c["repro"]
+    if BLIND:
+        return allowed, evidence_blind(n, c, head_dir, allowed)
     log = sim.run(c["culprit"], rep["test"], rep["seed"])
     hunks = "\n".join(
         f"  {k}. {h['file']}:{h['start']}-{h['end']}  {h['evidence'] or 'no waveform evidence'}"
@@ -113,6 +156,24 @@ Changed hunks, ranked by how early the signal they drive diverges:
 {hunks}
 
 Shortest failing run ({rep['test']} seed {rep['seed']}) on the first-bad commit:
+<log>
+{log}</log>
+
+Source at HEAD. You may edit only files under {allowed}/.
+{src}"""
+
+
+def evidence_blind(n, c, head_dir, allowed):
+    rep = c["repro"]
+    log = sim.run_vvp(head_dir / "sim.vvp", rep["test"], rep["seed"])
+    files = sorted(p for p in head_dir.glob("rtl/*.v")) + ([head_dir / "tb" / "tb.v"] if allowed == "tb" else [])
+    src = "\n".join(f"<file path=\"{p.relative_to(head_dir)}\">\n{p.read_text()}</file>" for p in files)
+    where = "the design (rtl/)" if allowed == "rtl" else "the testbench (tb/); the design is believed correct"
+    return f"""Group {n}: {len(c['jobs'])} failing jobs. The fault is in {where}.
+Tests affected (count of failing seeds): {json.dumps(c['tests'])}
+First-error signatures seen: {json.dumps(c['signatures'])}
+
+One failing run ({rep['test']} seed {rep['seed']}) at HEAD:
 <log>
 {log}</log>
 
@@ -145,14 +206,33 @@ def apply_and_run(n, attempt, proposal, allowed, head_dir):
                         capture_output=True, text=True)
     if cc.returncode:
         return None, f"The edited source does not compile:\n{cc.stderr}", diff
-    with ThreadPoolExecutor(8) as ex:
-        logs = list(ex.map(lambda ts: sim.run_vvp(d / "sim.vvp", *ts), JOBS))
-    return dict(zip(JOBS, logs)), None, diff
+    return sim.run_jobs(d / "sim.vvp", JOBS, FLAKY), None, diff
+
+
+def settle_flips(cluster_jobs, base_pass, logs, base_vvp, cand_vvp):
+    """Rerun each unrelated job that changed result on both sides; one that gives different
+    answers on the same source marks its test flaky, so the gate stops counting it."""
+    changed = [j for j in JOBS if j not in cluster_jobs and j[0] not in FLAKY and sim.passed(logs[j]) != base_pass[j]]
+    for t, s in changed:
+        if t in FLAKY:
+            continue
+        b = {sim.passed(sim.run_vvp(base_vvp, t, s)) for _ in range(RERUNS)} | {base_pass[(t, s)]}
+        c = {sim.passed(sim.run_vvp(cand_vvp, t, s)) for _ in range(RERUNS)} | {sim.passed(logs[(t, s)])}
+        if len(b) > 1 or len(c) > 1:
+            FLAKY.add(t)
+
+
+def gate(n, attempt, cluster_jobs, base_pass, logs, base_dir):
+    why = judge(cluster_jobs, base_pass, logs)
+    if why and "outside this cluster changed" in why:
+        settle_flips(cluster_jobs, base_pass, logs, base_dir / "sim.vvp", FIXDIR / f"cluster{n}.try{attempt}" / "sim.vvp")
+        why = judge(cluster_jobs, base_pass, logs)
+    return why
 
 
 def judge(cluster_jobs, head_pass, logs):
     still = [j for j in cluster_jobs if not sim.passed(logs[j])]
-    changed = [j for j in JOBS if j not in cluster_jobs and sim.passed(logs[j]) != head_pass[j]]
+    changed = [j for j in JOBS if j not in cluster_jobs and j[0] not in FLAKY and sim.passed(logs[j]) != head_pass[j]]
     if not still and not changed:
         return None
     lines = []
@@ -195,7 +275,7 @@ def ask_claude(messages):
     model (fallbacks="default")."""
     try:
         resp = anthropic.Anthropic().beta.messages.create(
-            model=MODEL, max_tokens=16000, system=SYSTEM, messages=messages,
+            model=MODEL, max_tokens=16000, system=SYSTEM_BLIND if BLIND else SYSTEM, messages=messages,
             output_config={"effort": "high", "format": {"type": "json_schema", "schema": SCHEMA}},
             betas=["server-side-fallback-2026-07-01"], extra_body={"fallbacks": "default"},
         )
@@ -223,7 +303,7 @@ def ask_ollama(tier, messages):
     model, _, host = tier.partition("@")
     base = "http://" + host if host else OLLAMA
     body = json.dumps({"model": model, "stream": True, "format": SCHEMA,
-                       "messages": [{"role": "system", "content": SYSTEM}] + messages,
+                       "messages": [{"role": "system", "content": SYSTEM_BLIND if BLIND else SYSTEM}] + messages,
                        "options": {"temperature": 0, "num_ctx": LOCAL_CTX, "num_predict": LOCAL_MAX_OUT}}).encode()
     req = urllib.request.Request(base + "/api/chat", body, {"Content-Type": "application/json"})
     deadline, text, data = time.time() + LOCAL_TIMEOUT, [], {}
@@ -252,10 +332,13 @@ def ask_ollama(tier, messages):
     return text, text, data.get("prompt_eval_count", 0), data.get("eval_count", 0)
 
 
-def ask_replay(tier, messages):
+def ask_replay(tier, messages, key=None):
     """Scripted tier for testing the loop without a model: `replay:<file>` holds a JSON list of
-    proposals and returns the next one on each turn of the conversation."""
+    proposals and returns the next one on each turn of the conversation, or an object mapping a
+    culprit sha to such a list (the benchmark's perfect model)."""
     script = json.loads(open(tier.partition(":")[2]).read())
+    if isinstance(script, dict):
+        script = script.get(key, [])
     turn = len(messages) // 2
     if turn >= len(script):
         raise ModelError("replay script exhausted")
@@ -263,22 +346,45 @@ def ask_replay(tier, messages):
     return text, text, 0, 0
 
 
-def ask(tier, messages):
+def ask(tier, messages, key=None):
     """One model turn. Returns (Proposal, assistant content for the history, tokens in, tokens out)."""
-    call = ask_claude if tier == "claude" else ask_replay if tier.startswith("replay:") else ask_ollama
-    text, reply, tin, tout = call(messages) if tier == "claude" else call(tier, messages)
+    if tier == "claude":
+        text, reply, tin, tout = ask_claude(messages)
+    elif tier.startswith("replay:"):
+        text, reply, tin, tout = ask_replay(tier, messages, key)
+    else:
+        text, reply, tin, tout = ask_ollama(tier, messages)
     try:
         return Proposal.model_validate_json(text), reply, tin, tout
     except ValueError:
         raise ModelError("output did not match the proposal schema")
 
 
-def fix_cluster(tiers, n, c, head_dir, head_pass):
-    allowed, prompt = evidence(n, c, head_dir)
+def fix_cluster(tiers, n, c, head_dir, head_pass, out=None, rnd=1):
+    """head_dir/head_pass are the base for this round: HEAD plus fixes accepted in earlier rounds.
+    `out` carries a cluster's record from earlier rounds."""
     cluster_jobs = [tuple(j) for j in c["jobs"]]
-    out = dict(n=n, culprit=c["culprit"], subject=c["subject"], category=c["category"],
-               jobs=len(cluster_jobs), accepted=False, tier=None, attempts=[], errors=[],
-               usage={t: dict(tokens_in=0, tokens_out=0, seconds=0.0) for t in tiers})
+    if out is None:
+        out = dict(n=n, culprit=c["culprit"], subject=c["subject"], category=c["category"],
+                   jobs=len(cluster_jobs), accepted=False, tier=None, round=None, attempts=[], errors=[],
+                   usage={t: dict(tokens_in=0, tokens_out=0, seconds=0.0) for t in tiers})
+    allowed = "rtl" if c["category"] == "RTL" else "tb"
+    seen = []
+    for a in list(out["attempts"]):   # proposals from earlier rounds may pass on the new base
+        prop = Proposal(**a["proposal"])
+        if prop in seen:
+            continue
+        seen.append(prop)
+        k = len(out["attempts"]) + 1
+        logs, feedback, diff = apply_and_run(n, k, prop, allowed, head_dir)
+        if logs is not None:
+            feedback = gate(n, k, cluster_jobs, head_pass, logs, head_dir)
+        out["attempts"].append(dict(tier=a["tier"], round=rnd, recheck=True, proposal=a["proposal"], diff=diff,
+                                    rejected_because=feedback))
+        if feedback is None:
+            out["accepted"], out["tier"], out["round"] = True, a["tier"], rnd
+            return out
+    allowed, prompt = evidence(n, c, head_dir)
     for tier in tiers:
         messages = [{"role": "user", "content": prompt}]
         for _ in range(MAX_ATTEMPTS):
@@ -287,7 +393,7 @@ def fix_cluster(tiers, n, c, head_dir, head_pass):
             with (LOCAL_LOCK if "replay:" not in tier and tier != "claude" else contextlib.nullcontext()):
                 t0 = time.time()
                 try:
-                    prop, reply, tin, tout = ask(tier, messages)
+                    prop, reply, tin, tout = ask(tier, messages, c["culprit"])
                 except ModelError as e:
                     out["errors"].append(f"{tier}: {e}")
                     out["usage"][tier]["seconds"] += time.time() - t0
@@ -297,10 +403,10 @@ def fix_cluster(tiers, n, c, head_dir, head_pass):
             k = len(out["attempts"]) + 1
             logs, feedback, diff = apply_and_run(n, k, prop, allowed, head_dir)
             if logs is not None:
-                feedback = judge(cluster_jobs, head_pass, logs)
-            out["attempts"].append(dict(tier=tier, proposal=prop.model_dump(), diff=diff, rejected_because=feedback))
+                feedback = gate(n, k, cluster_jobs, head_pass, logs, head_dir)
+            out["attempts"].append(dict(tier=tier, round=rnd, proposal=prop.model_dump(), diff=diff, rejected_because=feedback))
             if feedback is None:
-                out["accepted"], out["tier"] = True, tier
+                out["accepted"], out["tier"], out["round"] = True, tier, rnd
                 return out
             messages += [{"role": "assistant", "content": reply},
                          {"role": "user", "content": "That fix was rejected by simulation.\n\n" + feedback +
@@ -308,22 +414,34 @@ def fix_cluster(tiers, n, c, head_dir, head_pass):
     return out
 
 
-def combined(results, head_dir):
-    """Apply every accepted fix to one copy of HEAD and rerun the nightly."""
-    d = FIXDIR / "combined"
+def accepted_edits(results):
+    """Edits of every accepted fix, in the order they were accepted (each was made against
+    HEAD plus the fixes accepted in earlier rounds)."""
+    return [e for r in sorted((r for r in results if r["accepted"]), key=lambda r: (r["round"], r["n"]))
+            for e in r["attempts"][-1]["proposal"]["edits"]]
+
+
+def with_edits(head_dir, edits, name):
+    """A compiled copy of HEAD with edits applied, or None if they do not apply."""
+    d = FIXDIR / name
     shutil.rmtree(d, ignore_errors=True)
     shutil.copytree(head_dir, d, ignore=shutil.ignore_patterns("sim.vvp"))
-    for r in results:
-        if r["accepted"]:
-            for e in r["attempts"][-1]["proposal"]["edits"]:
-                p = d / e["file"]
-                text = p.read_text()
-                if text.count(e["old_text"]) != 1:
-                    return None
-                p.write_text(text.replace(e["old_text"], e["new_text"]))
-    vvp = sim.compile_dir(d)
-    with ThreadPoolExecutor(8) as ex:
-        return sum(not sim.passed(l) for l in ex.map(lambda ts: sim.run_vvp(vvp, *ts), JOBS))
+    for e in edits:
+        p = d / e["file"]
+        text = p.read_text()
+        if text.count(e["old_text"]) != 1:
+            return None
+        p.write_text(text.replace(e["old_text"], e["new_text"]))
+    sim.compile_dir(d)
+    return d
+
+
+def combined(results, head_dir):
+    """Apply every accepted fix to one copy of HEAD and rerun the nightly."""
+    d = with_edits(head_dir, accepted_edits(results), "combined")
+    if d is None:
+        return None
+    return sum(not sim.passed(l) for l in sim.run_jobs(d / "sim.vvp", JOBS, FLAKY).values())
 
 
 def render(results, left, head_fail, tiers):
@@ -367,20 +485,36 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--tiers", default="claude", help="comma-separated, cheapest first; 'claude' or an Ollama model name")
     ap.add_argument("--tag", default="", help="suffix for the output files, so runs with different tiers can sit side by side")
+    ap.add_argument("--blind", action="store_true", help="withhold the culprit commit, its diff, the ranked hunks and the waveforms")
     args = ap.parse_args()
     tiers = args.tiers.split(",")
-    global FIXDIR
+    global FIXDIR, BLIND
+    BLIND = args.blind
     tag = "." + args.tag if args.tag else ""
     FIXDIR = sim.BUILD / ("fix" + tag)
     tri = json.loads((REPORT / "triage.json").read_text())
+    FLAKY.update(tri.get("flaky_tests", []))
     head_dir = sim.snapshot(tri["head"])
-    with ThreadPoolExecutor(8) as ex:
-        head_pass = dict(zip(JOBS, ex.map(lambda ts: sim.passed(sim.run(tri["head"], *ts)), JOBS)))
+    head_pass = {j: sim.passed(l) for j, l in sim.run_jobs(head_dir / "sim.vvp", JOBS, FLAKY).items()}
     clusters = [(n, c) for n, c in enumerate(tri["clusters"], 1) if c["culprit"]]
-    with ThreadPoolExecutor(len(clusters)) as ex:
-        results = list(ex.map(lambda nc: fix_cluster(tiers, *nc, head_dir, head_pass), clusters))
+    results, base_dir, base_pass = {}, head_dir, head_pass
+    for rnd in range(1, MAX_ROUNDS + 1):
+        todo = [(n, c) for n, c in clusters if not results.get(n, {}).get("accepted")]
+        if not todo:
+            break
+        with ThreadPoolExecutor(max(1, len(todo))) as ex:
+            got = list(ex.map(lambda nc: fix_cluster(tiers, *nc, base_dir, base_pass, results.get(nc[0]), rnd), todo))
+        results.update((r["n"], r) for r in got)
+        if not any(r["accepted"] for r in got) or all(r["accepted"] for r in got):
+            break
+        # the next round's base: HEAD with everything accepted so far
+        base_dir = with_edits(head_dir, accepted_edits(results.values()), f"base{rnd + 1}")
+        if base_dir is None:
+            break
+        base_pass = {j: sim.passed(l) for j, l in sim.run_jobs(base_dir / "sim.vvp", JOBS, FLAKY).items()}
+    results = [results[n] for n, _ in clusters]
     left = combined(results, head_dir)
-    (REPORT / f"fixes{tag}.json").write_text(json.dumps(dict(tiers=tiers, results=results), indent=1))
+    (REPORT / f"fixes{tag}.json").write_text(json.dumps(dict(tiers=tiers, flaky_tests=sorted(FLAKY), results=results), indent=1))
     for r in results:
         if r["accepted"]:
             (REPORT / f"fix_cluster{r['n']}{tag}.patch").write_text(r["attempts"][-1]["diff"])

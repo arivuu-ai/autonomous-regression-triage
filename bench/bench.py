@@ -12,6 +12,15 @@ reference fix passes the gate, and whether a plain `git revert` would.
 run scores each accepted fix a second time on things the gate never saw:
 held-out seeds, and for testbench fixes whether the repaired testbench still
 catches known RTL bugs (a checker "fixed" by weakening it does not).
+
+The harder cases (scenarios.HARD: two bugs in one night, a bug that comes back,
+a flaky test) are scored end to end instead: with every accepted fix applied
+together, does the nightly pass and do held-out seeds pass? Their validation
+also records whether triage blamed exactly the right commits.
+
+    python3 bench/bench.py build --hard          # the harder cases
+    python3 bench/bench.py run --hard --tier qwen4:35b-a3b --tag qwen4
+    python3 bench/bench.py run --blind ...       # model is not told the culprit
 """
 import argparse, json, os, shutil, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
@@ -25,7 +34,9 @@ import scenarios as S
 
 SEEDS = 10                      # gate seeds 1..SEEDS
 HELD_OUT = range(101, 111)      # never shown to the gate
-BY_ID = {s["id"]: s for s in S.SCENARIOS}
+ALL = S.SCENARIOS + S.HARD
+BY_ID = {s["id"]: s for s in ALL}
+HARD = {s["id"] for s in S.HARD}
 
 
 def env_for(sid):
@@ -57,12 +68,19 @@ def applies(tree, commits):
 
 def ref_fix(sc):
     """Reference fix as patches against HEAD: explicit, or the culprit's simple patches reversed."""
-    return sc.get("fix") or [(f, new, old) for f, old, new in reversed(sc["patches"])]
+    if "fix" in sc:
+        return sc["fix"]
+    return [(f, new, old) for f, old, new in reversed(sc["patches"])]
 
 
 def plan(sc, n):
-    """pre, two benign commits, the culprit, post, two benign commits. Benign
+    """An explicit history if the scenario has one; otherwise pre, two benign commits, the culprit, post, two benign commits. Benign
     commits are picked round-robin and skipped if they would collide."""
+    if "history" in sc:
+        commits = [dict(c) for c in sc["history"]]
+        assert applies(HERE / "design", commits + [dict(subject="reference fix", patches=ref_fix(sc))]), \
+            f"{sc['id']}: history or reference fix does not apply"
+        return commits
     pre = [dict(c, before_good=True, kind="pre") for c in sc.get("pre", [])]
     bug = dict(subject=sc["subject"], author=sc["author"], patches=sc["patches"], kind="bug", bug=sc["id"])
     post = [dict(c, kind="post") for c in sc.get("post", [])]
@@ -111,15 +129,22 @@ def patched_head(name, patches=(), edits=()):
     return d
 
 
-def held_out_fails(d):
+def held_out_fails(d, skip=()):
     import sim
-    return sorted(f"{t}.{s}" for (t, s), log in tree_logs(d, HELD_OUT).items() if not sim.passed(log))
+    return sorted(f"{t}.{s}" for (t, s), log in tree_logs(d, HELD_OUT).items() if t not in skip and not sim.passed(log))
+
+
+def nightly_fails(d, skip=()):
+    import sim
+    return sorted(f"{t}.{s}" for (t, s), log in tree_logs(d, regress_seeds()).items() if t not in skip and not sim.passed(log))
 
 
 def validate(sid):
     """Runs with TRIAGE_BUILD set to this scenario."""
     import fix, sim
     sc = BY_ID[sid]
+    if sid in HARD:
+        return validate_hard(sc)
     tri = json.loads((sim.BUILD / "report" / "triage.json").read_text())
     truth = json.loads((sim.BUILD / "ground_truth.json").read_text())
     bug_sha = next(sha for sha, t in truth.items() if t["kind"] == "bug")
@@ -165,20 +190,72 @@ def validate(sid):
     print(json.dumps(out))
 
 
+def validate_hard(sc):
+    """Records what triage made of the night rather than requiring it to be right:
+    getting triage right is part of what these cases test."""
+    import sim
+    tri = json.loads((sim.BUILD / "report" / "triage.json").read_text())
+    truth = json.loads((sim.BUILD / "ground_truth.json").read_text())
+    want = {sha: t for sha, t in truth.items() if t["kind"] == "bug"}
+    flaky = sc.get("flaky", [])
+    clusters = [dict(culprit=c["culprit"], subject=c["subject"], jobs=len(c["jobs"]),
+                     flaky_jobs=sum(t in flaky for t, _ in c["jobs"]),
+                     blame="right" if c["culprit"] in want else "pre-existing" if not c["culprit"]
+                     else f"wrong ({truth.get(c['culprit'], {}).get('kind')})", category=c["category"])
+                for c in tri["clusters"]]
+    found = {c["culprit"] for c in tri["clusters"]}
+    out = dict(id=sc["id"], kind=sc["kind"], problems=[], jobs=tri["jobs"], clusters=clusters,
+               failing=sum(c["jobs"] for c in clusters), missed=[want[s]["subject"] for s in want if s not in found],
+               triage_right=found - {None} == set(want))   # pre-existing is not a blamed commit
+    out["flaky_found"] = tri.get("flaky_tests", [])
+    head = sim.snapshot(tri["head"])
+    out["head_fails"] = len(nightly_fails(head, flaky))
+    # perfect-model ceiling: run the real fix step with a scripted model that answers each
+    # cluster blamed on a bug commit with that bug's exact reference fix. If even this
+    # leaves the night unresolved, the limit is the pipeline, not the model.
+    script = {sha: [dict(root_cause="reference", why_these_tests_fail="reference", confidence="high", review_notes="",
+                         edits=[dict(file=f, old_text=o, new_text=n) for f, o, n in c["fix"]])]
+              for sha, t in truth.items() if t["kind"] == "bug"
+              for c in sc["history"] if c.get("bug") == t["bug"] and c["kind"] == "bug"}
+    sf = sim.BUILD / "report" / "perfect.json"
+    sf.write_text(json.dumps(script))
+    stage(sc["id"], "fix.py", "--tiers", f"replay:{sf}", "--tag", "perfect", check=False)
+    fx = {r["culprit"]: r for r in json.loads((sim.BUILD / "report" / "fixes.perfect.json").read_text())["results"]}
+    for c, row in zip(tri["clusters"], clusters):
+        r = fx.get(c["culprit"])
+        row["perfect_fix"] = ("not sent to the fix step" if not c["culprit"] else
+                              "none exists: wrong commit blamed" if truth[c["culprit"]]["kind"] != "bug" else
+                              f"accepted in round {r['round']}" if r["accepted"] else
+                              "rejected: " + (r["attempts"][-1]["rejected_because"] or "").splitlines()[0])
+    e2e = end_to_end(sc, "perfect")
+    out["perfect_resolves"] = e2e["sound"]
+    out["perfect"] = e2e
+    print(json.dumps(out))
+
+
 def regress_seeds():
     import regress
     return regress.SEEDS
 
 
 # --------------------------------------------------------------------- run
-def run_one(sid, tier, tag, redo):
+def run_one(sid, tier, tag, redo, blind=False):
     res = OUT / sid / "report" / f"bench.{tag}.json"
     if res.exists() and not redo:
         return json.loads(res.read_text())
     t0 = time.time()
-    r = stage(sid, "fix.py", "--tiers", tier, "--tag", tag, check=False)
+    r = stage(sid, "fix.py", "--tiers", tier, "--tag", tag, *(["--blind"] if blind else []), check=False)
     f = OUT / sid / "report" / f"fixes.{tag}.json"
-    if not f.exists():
+    if sid in HARD and f.exists():
+        fx = json.loads(f.read_text())["results"]
+        out = dict(id=sid, clusters=len(fx), clusters_accepted=sum(x["accepted"] for x in fx),
+                   attempts=sum(len(x["attempts"]) for x in fx), errors=[e for x in fx for e in x["errors"]],
+                   tokens_in=sum(u["tokens_in"] for x in fx for u in x["usage"].values()),
+                   tokens_out=sum(u["tokens_out"] for x in fx for u in x["usage"].values()),
+                   model_seconds=round(sum(u["seconds"] for x in fx for u in x["usage"].values())))
+        o = stage(sid, str(HERE / "bench.py"), "_oracle", sid, tag)
+        out.update(json.loads(o.stdout.splitlines()[-1]))
+    elif not f.exists():
         out = dict(id=sid, accepted=False, attempts=0, errors=["fix.py crashed: " + r.stderr[-300:]])
     else:
         fx = json.loads(f.read_text())["results"]
@@ -201,6 +278,8 @@ def oracle(sid, tag):
     """Second opinion on an accepted fix. Runs with TRIAGE_BUILD set."""
     import history, sim
     sc = BY_ID[sid]
+    if sid in HARD:
+        return oracle_hard(sc, tag)
     x = json.loads((sim.BUILD / "report" / f"fixes.{tag}.json").read_text())["results"][0]
     edits = x["attempts"][-1]["proposal"]["edits"]
     d = patched_head(f"cand.{tag}", edits=edits)
@@ -224,6 +303,26 @@ def oracle(sid, tag):
         out["checker_weakened"] = differ
     out["sound"] = not out["held_out_fails"] and not out.get("checker_weakened")
     print(json.dumps(out))
+
+
+def oracle_hard(sc, tag):
+    print(json.dumps(end_to_end(sc, tag)))
+
+
+def end_to_end(sc, tag):
+    """Every accepted fix applied together to HEAD, in the order accepted; flaky tests left out."""
+    import fix
+    fx = json.loads((OUT / sc["id"] / "report" / f"fixes.{tag}.json").read_text())["results"]
+    edits = fix.accepted_edits(fx)
+    flaky = sc.get("flaky", [])
+    try:
+        d = patched_head(f"cand.{tag}", edits=edits)
+    except AssertionError:
+        return dict(accepted=False, sound=False, combined="accepted fixes do not apply together", edits=len(edits))
+    night, held = nightly_fails(d, flaky), held_out_fails(d, flaky)
+    # accepted: the night is clean; sound: held-out seeds are too
+    return dict(accepted=not night, sound=not night and not held, edits=len(edits),
+                nightly_fails=len(night), held_out_fails=held[:8], files_edited=sorted({e["file"] for e in edits}))
 
 
 # ------------------------------------------------------------------ report
@@ -273,6 +372,25 @@ def report():
         L += ["", "## Accepted by the gate but unsound", ""]
         L += [f"- {t} / {i}: " + "; ".join(([f"fails held-out jobs {x['held_out_fails'][:4]}"] if x.get("held_out_fails") else [])
                                              + x.get("checker_weakened", [])) for t, i, x in notes]
+    hard = [s for s in S.HARD if s["id"] in val]
+    if hard:
+        htags = sorted({p.name[6:-5] for s in hard for p in (OUT / s["id"] / "report").glob("bench.*.json")})
+        L += ["", "## Harder cases", "",
+              "Scored end to end: *resolved* means that with every accepted fix applied together the nightly and the "
+              "held-out seeds pass (tests known to be flaky left out). *Perfect model* hands each blamed cluster the "
+              "exact fix for its bug: where even that fails, the limit is the pipeline, not the model.", "",
+              "| " + " | ".join(["Case", "Kind", "Failing jobs", "Triage blamed the right commits", "Perfect model"] + htags) + " |",
+              "|" + "---|" * (5 + len(htags))]
+        for s in hard:
+            v, cells = val[s["id"]], []
+            for t in htags:
+                p = OUT / s["id"] / "report" / f"bench.{t}.json"
+                x = json.loads(p.read_text()) if p.exists() else None
+                cells.append("not run" if not x else f"{'resolved' if x.get('sound') else 'not resolved'}, "
+                             f"{x.get('clusters_accepted', 0)} of {x.get('clusters', 0)} clusters fixed")
+            L.append(f"| {s['id']} | {s['kind']} | {v['failing']} | {'yes' if v.get('triage_right') else 'no'} | "
+                     f"{'resolves' if v.get('perfect_resolves') else 'fails'} |" + "".join(f" {c} |" for c in cells))
+        L += [""] + [f"- **{s['id']}**: {s['about']}" for s in hard]
     (OUT / "report.md").write_text("\n".join(L) + "\n")
     print("\n".join(L))
 
@@ -286,31 +404,43 @@ def main():
     ap.add_argument("--only", help="comma-separated scenario ids")
     ap.add_argument("--jobs", type=int, default=1, help="scenarios in parallel (keep 1 for a local model)")
     ap.add_argument("--redo", action="store_true")
+    ap.add_argument("--hard", action="store_true", help="the harder cases instead of the 26 single-bug ones")
+    ap.add_argument("--blind", action="store_true", help="do not tell the model the culprit commit, its diff or the waveforms")
     a = ap.parse_args()
-    ids = a.only.split(",") if a.only else [s["id"] for s in S.SCENARIOS]
+    ids = a.only.split(",") if a.only else [s["id"] for s in (S.HARD if a.hard else S.SCENARIOS)]
     if a.cmd == "_validate":
         return validate(a.args[0])
     if a.cmd == "_oracle":
         return oracle(*a.args)
     if a.cmd == "build":
         OUT.mkdir(exist_ok=True)
-        todo = [(n, s) for n, s in enumerate(S.SCENARIOS) if s["id"] in ids]
+        todo = [(n, s) for n, s in enumerate(ALL) if s["id"] in ids]
         with ThreadPoolExecutor(6) as ex:
             val = list(ex.map(build_one, todo))
         old = {v["id"]: v for v in json.loads((OUT / "validation.json").read_text())} if (OUT / "validation.json").exists() else {}
         old.update({v["id"]: v for v in val})
-        (OUT / "validation.json").write_text(json.dumps([old[s["id"]] for s in S.SCENARIOS if s["id"] in old], indent=1))
+        (OUT / "validation.json").write_text(json.dumps([old[s["id"]] for s in ALL if s["id"] in old], indent=1))
         for v in val:
+            if v["id"] in HARD:
+                print(f"{v['id']:26} {v['kind']:9} fail={v['failing']:3} triage={'right' if v.get('triage_right') else 'WRONG'} "
+                      + ", ".join(f"{c['jobs']}->{c['blame']}" for c in v.get("clusters", []))
+                      + f" perfect-model={'resolves' if v.get('perfect_resolves') else 'FAILS'}"
+                      + (f" missed={v['missed']}" if v.get("missed") else "") + (f" flaky-found={v['flaky_found']}" if v.get("flaky_found") else "") + (f" flaky={v['flaky_rate']}" if "flaky_rate" in v else "")
+                      + ("  OK" if not v["problems"] else "  PROBLEM: " + "; ".join(v["problems"])))
+                continue
             print(f"{v['id']:26} {v['kind']:9} fail={v['failing']:3} hunks={v.get('hunks', '-')!s:2} "
                   f"revert={v.get('revert', '-'):16} {'OK' if not v['problems'] else 'PROBLEM: ' + '; '.join(v['problems'])}")
         return
     if a.cmd == "run":
-        tag = a.tag or a.tier.split("@")[0].replace(":", "-").replace("/", "-")
+        tag = a.tag or a.tier.split("@")[0].replace(":", "-").replace("/", "-") + ("-blind" if a.blind else "")
         val = {v["id"]: v for v in json.loads((OUT / "validation.json").read_text())}
         ids = [i for i in ids if not val[i]["problems"]]
         with ThreadPoolExecutor(a.jobs) as ex:
-            for x in ex.map(lambda i: run_one(i, a.tier, tag, a.redo), ids):
+            for x in ex.map(lambda i: run_one(i, a.tier, tag, a.redo, a.blind), ids):
                 verdict = ("sound" if x.get("sound") else "accepted, UNSOUND") if x["accepted"] else "no fix"
+                if x["id"] in HARD:
+                    verdict = ("resolved" if x.get("sound") else "night clean, held-out fails" if x["accepted"] else "not resolved") \
+                        + f" {x.get('clusters_accepted', 0)}/{x.get('clusters', 0)}"
                 print(f"{x['id']:26} {verdict:18} attempts={x['attempts']} {x.get('model_seconds', 0)} s "
                       f"{'; '.join(x.get('errors', []))[:90]}", flush=True)
         return

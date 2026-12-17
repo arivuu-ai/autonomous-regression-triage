@@ -1,20 +1,32 @@
 """Regression triage, stages 0-2.
 
-  0  separate farm/infra failures from simulation failures (and retry them)
+  0  separate farm/infra failures from simulation failures (and retry them),
+     then rerun every simulation failure at HEAD; a test whose failure does not
+     repeat is flaky, and is left out of bisection
   1  cluster by root cause: bisect every failing (test, seed) over the commits
-     since the last good nightly, group by first-bad commit
+     since the last good nightly, group by first-bad commit. A job of a flaky
+     test counts as failing only if it fails FLAKY_TRIES runs in a row. Each
+     job is then rerun where it was blamed (or at the last good nightly); if it
+     passes there its test is flaky too, and that test's jobs are bisected
+     again with retries (a flaky test can look solid at HEAD when a real bug
+     makes it fail every time there). If the
+     first-bad commit's change is no longer in HEAD, look for the commit that
+     removed it and, if the job passes there, bisect again from that point
   2  localise: rank the culprit commit's diff hunks by which one drives the
      earliest signal that differs between the last-passing and first-failing run
 
 Inputs: build/manifest.json, build/nightly/results.json + logs, the git repo.
 Outputs: build/report/triage.json and build/report/report.md.
 """
-import json, re, time
+import json, os, re, subprocess, time
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 import sim, vcd
 
 REPORT = sim.BUILD / "report"
+RERUNS = 3                 # reruns that look for flakiness: at HEAD in stage 0, and where each job was blamed
+FLAKY_TRIES = 8            # a job of a flaky test counts as failing only if it fails this many runs in a row
+FLAKY = set()              # tests seen to flip at HEAD
 INFRA = [(r"licence checkout failed", "licence"), (r"TERM_RUNLIMIT", "run limit")]
 KEYWORDS = set("""module endmodule input output inout wire reg integer always assign begin end if else for case
 endcase default posedge negedge signed parameter localparam function endfunction task endtask initial""".split())
@@ -48,8 +60,36 @@ _cache = {}
 def fails_at(sha, test, seed):
     key = (sha, test, seed)
     if key not in _cache:
-        _cache[key] = sim.run(sha, test, seed)
+        for _ in range(FLAKY_TRIES if test in FLAKY else 1):
+            _cache[key] = sim.run(sha, test, seed)
+            if sim.passed(_cache[key]):
+                break
     return not sim.passed(_cache[key])
+
+
+def change_present(sha, at):
+    """Is the change `sha` made still in the tree of commit `at`? (its diff reverse-applies)"""
+    diff = sim.git("diff", f"{sha}^", sha)
+    snap = sim.snapshot(at)   # plain directory: keep git from finding the enclosing project repo
+    r = subprocess.run(["git", "apply", "--check", "-R"], input=diff, text=True, capture_output=True, cwd=snap,
+                       env=dict(os.environ, GIT_CEILING_DIRECTORIES=str(snap.parent)))
+    return r.returncode == 0
+
+
+def bisect_latest(commits, last_good, test, seed):
+    """bisect, then while the blamed change has since been removed from HEAD and the job
+    passes at the commit that removed it, bisect again from there (a bug that came back)."""
+    culprit, steps = bisect(commits, last_good, test, seed)
+    while culprit and not change_present(culprit, commits[-1]):
+        later = commits[commits.index(culprit) + 1:]
+        gone = next((c for c in later if not change_present(culprit, c)), None)
+        if gone is None or gone == commits[-1] or fails_at(gone, test, seed):
+            break
+        steps.append([gone, False])
+        rest = later[later.index(gone) + 1:]
+        culprit, more = bisect(rest, gone, test, seed)
+        steps += more[1:]
+    return culprit, steps
 
 
 def bisect(commits, last_good, test, seed):
@@ -161,6 +201,14 @@ def main():
                 real.append(f)
         else:
             real.append(f)
+    # stage 0b: does each simulation failure repeat at HEAD?
+    def repeats(f):
+        return all(not sim.passed(sim.run(head, f["test"], f["seed"])) for _ in range(RERUNS))
+    with ThreadPoolExecutor(8) as ex:
+        rep_ok = list(ex.map(repeats, real))
+    flaky = [f for f, ok in zip(real, rep_ok) if not ok]
+    FLAKY.update(f["test"] for f in flaky)
+    real = [f for f, ok in zip(real, rep_ok) if ok]
     for f in real:
         f["sig"] = signature(f["text"])
 
@@ -169,7 +217,33 @@ def main():
     for sha in [last_good] + commits:
         sim.snapshot(sha)
     with ThreadPoolExecutor(8) as ex:
-        culprits = list(ex.map(lambda f: bisect(commits, last_good, f["test"], f["seed"]), real))
+        culprits = list(ex.map(lambda f: bisect_latest(commits, last_good, f["test"], f["seed"]), real))
+    # confirm: a failure where the job was blamed. Noise only ever adds failures, so a job
+    # that passes there was blamed on a flaky result.
+    def unconfirmed(fc):
+        f, (c, _) = fc
+        return f["test"] not in FLAKY and any(sim.passed(sim.run(c or last_good, f["test"], f["seed"]))
+                                              for _ in range(RERUNS))
+    with ThreadPoolExecutor(8) as ex:
+        new = {f["test"] for (f, _), bad in zip(zip(real, culprits), ex.map(unconfirmed, zip(real, culprits))) if bad}
+    if new:
+        FLAKY.update(new)
+        for k in [k for k in _cache if k[1] in new]:
+            del _cache[k]
+        redo = [i for i, f in enumerate(real) if f["test"] in new]
+        with ThreadPoolExecutor(8) as ex:
+            for i, r in zip(redo, ex.map(lambda i: bisect_latest(commits, last_good, real[i]["test"], real[i]["seed"]), redo)):
+                culprits[i] = r
+    # bisection never simulates HEAD (the nightly said it fails), so a flaky job that passed
+    # everywhere it was tried lands on HEAD: keep a flaky test's job only if it really fails
+    # FLAKY_TRIES runs in a row where it was blamed
+    check = [i for i, f in enumerate(real) if f["test"] in FLAKY]
+    with ThreadPoolExecutor(8) as ex:
+        solid = list(ex.map(lambda i: fails_at(culprits[i][0] or last_good, real[i]["test"], real[i]["seed"]), check))
+    noise = {i for i, ok in zip(check, solid) if not ok}
+    flaky += [real[i] for i in sorted(noise)]
+    real = [f for i, f in enumerate(real) if i not in noise]
+    culprits = [c for i, c in enumerate(culprits) if i not in noise]
     groups = defaultdict(list)
     for f, (c, steps) in zip(real, culprits):
         f["culprit"], f["bisect"] = c, steps
@@ -185,6 +259,8 @@ def main():
         areas = {p.split("/")[0] for p in files}
         category = "RTL" if areas == {"rtl"} else "testbench" if areas == {"tb"} else "mixed"
         subject, author = sim.git("show", "-s", "--format=%s%n%an", sha).strip().split("\n")
+        for f in members:          # HEAD is assumed bad and never simulated if bisection never got there
+            fails_at(sha, f["test"], f["seed"])
         rep = min(members, key=lambda f: (fail_time(_cache[(sha, f["test"], f["seed"])]), f["test"], f["seed"]))
         c = dict(culprit=sha, subject=subject, author=author, category=category, files=files,
                  jobs=[[f["test"], f["seed"]] for f in members],
@@ -198,6 +274,7 @@ def main():
 
     out = dict(head=head, last_good=last_good, jobs=len(results), failed=len(fails),
                infra=[dict(test=f["test"], seed=f["seed"], kind=f["infra"], retry=f["retry"]) for f in infra],
+               flaky=[[f["test"], f["seed"]] for f in flaky], flaky_tests=sorted(FLAKY),
                signature_buckets=dict(Counter(f["sig"] for f in real)),
                clusters=clusters, commits_in_range=len(commits),
                extra_sims=sim.sims_run, seconds=round(time.time() - t0, 1))
@@ -212,7 +289,9 @@ def render(o, real):
     transient = sum(i["retry"] == "pass" for i in o["infra"])
     causes = [c for c in o["clusters"] if c["culprit"]]
     L += [f"# Nightly triage: {o['head'][:8]}", "",
-          f"{o['failed']} of {o['jobs']} jobs failed. {transient} were farm failures that pass on retry. "
+          f"{o['failed']} of {o['jobs']} jobs failed. {transient} were farm failures that pass on retry"
+          + (f", {len(o['flaky'])} were flaky (did not fail again at HEAD; tests {', '.join(o['flaky_tests'])})" if o["flaky"] else "")
+          + ". "
           f"The other {len(real)} trace to {len(causes)} commits "
           f"({sum(c['category'] == 'RTL' for c in causes)} RTL, "
           f"{sum(c['category'] == 'testbench' for c in causes)} testbench).", "",

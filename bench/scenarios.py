@@ -365,3 +365,81 @@ SCENARIOS = [
         (TB, "          if (m_ctrl[4]) t_val <= t_load; else t_run <= 0;\n",
          "          if (m_ctrl[4]) t_val <= t_load - 1; else t_run <= 0;\n")]),
 ]
+
+
+# ------------------------------------------------------------ harder cases
+# Each has an explicit history instead of one culprit between benign commits.
+# Item kinds: bug (a cause triage should blame), early (a cause that a later
+# commit removed again), flaky (lands before the last good nightly), and
+# benign. Scored end to end: after the pipeline's accepted fixes are applied
+# together, does the nightly pass, and do held-out seeds? Tests listed under
+# `flaky` fail at random whatever the design does and are left out of that check.
+BY_ID = {s["id"]: s for s in SCENARIOS}
+
+
+def undo(*sids):
+    return [(f, new, old) for sid in sids for f, old, new in reversed(BY_ID[sid]["patches"])]
+
+
+def bug(sid, **over):
+    """A single-bug scenario's culprit, carrying its own reference fix."""
+    s = BY_ID[sid]
+    return dict(dict(subject=s["subject"], author=s["author"], patches=s["patches"], kind="bug", bug=sid,
+                     fix=s.get("fix") or undo(sid)), **over)
+
+
+def ok(i):
+    return dict(BENIGN[i], kind="benign")
+
+
+FLAKY_TB = dict(subject="tb: light output backpressure on some throughput_single runs", author="dv-b", kind="flaky",
+                before_good=True, patches=[
+    (TB, "  integer errors = 0;\n", "  integer errors = 0;\n  integer fd;\n"),
+    (TB, 'else if (test == "throughput_single") begin n_pkts = 100; len_max = 1; push_pct = 100; ready_pct = 100; perf = 1; end\n',
+     'else if (test == "throughput_single") begin n_pkts = 100; len_max = 1; push_pct = 100; ready_pct = 100; perf = 1;\n'
+     '      // on about one run in three, stall the output a little; drawn fresh per run to widen farm coverage\n'
+     '      fd = $fopen("/dev/urandom", "r"); if ($fgetc(fd) % 3 == 0) ready_pct = 95; $fclose(fd); end\n')])
+
+HARD = [
+    dict(id="two_bugs_disjoint", kind="multibug",
+         about="Two unrelated RTL bugs in one night, hitting different tests: two clusters, two fixes.",
+         history=[ok(0), bug("arb_pointer_stuck"), ok(4), bug("timer_early_expire"), ok(2)]),
+    dict(id="two_bugs_overlap", kind="multibug",
+         about="Two RTL bugs whose failures share jobs: an early timer expiry, then a status-register change. "
+               "Jobs broken by both bisect to the older commit, so fixing that one alone leaves them failing.",
+         history=[ok(0), bug("timer_early_expire"), ok(4), bug("csr_w1c_priority"), ok(2)]),
+    dict(id="rtl_and_tb_overlap", kind="multibug",
+         about="An RTL timer bug and, later, a testbench timer-model bug that hit many of the same jobs. "
+               "The two need fixes on opposite sides of the design/testbench line.",
+         history=[ok(0), bug("timer_early_expire"), ok(4), bug("tb_timer_period"), ok(2)]),
+    dict(id="masked_crc_by_skid", kind="multibug",
+         about="A CRC bug, then a skid-buffer rewrite that breaks nearly every packet test. Almost every failure "
+               "bisects to the CRC commit, but fixing the CRC alone still fails: the skid bug hides behind it.",
+         history=[ok(0), bug("crc_no_reinit"), ok(1), bug("skid_fsm_rewrite"), ok(5)]),
+    dict(id="reappear_timer", kind="reappear",
+         about="A timer bug lands, a later review commit removes it, and a third commit brings it back in a new "
+               "form. Bisection assumes a job only goes from pass to fail once and may blame the first commit, "
+               "whose change is no longer at HEAD.",
+         history=[ok(0), dict(bug("timer_early_expire"), kind="early"), ok(4),
+                  dict(subject="timer: compare against zero explicitly (review)", author="dev-a", kind="benign", patches=[
+                      (TM, "        if (val <= 16'd1) begin\n", "        if (val == 16'd0) begin\n")]),
+                  ok(2),
+                  dict(subject="timer: expire a cycle early to hide the irq register stage", author="dev-b", kind="bug",
+                       bug="reappear_timer", patches=[(TM, "        if (val == 16'd0) begin\n", "        if (val < 16'd2) begin\n")],
+                       fix=[(TM, "        if (val < 16'd2) begin\n", "        if (val == 16'd0) begin\n")]),
+                  ok(5)]),
+    dict(id="flaky_alone", kind="flaky", flaky=["throughput_single"],
+         about="No new bug at all: a testbench change from before the last good nightly makes throughput_single "
+               "fail on about one run in three. The right outcome is no blamed commit and no change.",
+         history=[FLAKY_TB, ok(0), ok(4), ok(2), ok(5)]),
+    dict(id="flaky_plus_arb", kind="flaky", flaky=["throughput_single"],
+         about="A real arbiter bug in a night that also has a flaky test elsewhere. The flaky failures must not "
+               "be blamed on a commit, and must not make the gate reject the arbiter fix.",
+         history=[FLAKY_TB, ok(0), bug("arb_pointer_stuck"), ok(4), ok(2)]),
+    dict(id="flaky_plus_stall", kind="flaky", flaky=["throughput_single"],
+         about="A real stall bug that breaks the throughput tests, in a night where throughput_single is also "
+               "flaky with the same [PERF] error. Some of its failures are real and some are noise.",
+         history=[FLAKY_TB, ok(0), bug("stall_moved"), ok(4), ok(2)]),
+]
+for _s in HARD:   # the reference fix for a whole night is every bug's own fix, in order
+    _s["fix"] = [p for c in _s["history"] if c["kind"] == "bug" for p in c["fix"]]
