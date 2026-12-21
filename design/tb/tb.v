@@ -25,7 +25,7 @@ module tb;
 
   // ---------------------------------------------------------------- config
   reg [8*24-1:0] test;
-  reg [1023:0]   dumpfile;
+  reg [8*512-1:0] dumpfile;
   integer seed, seed_t, seed_d, seed_a;
   integer n_items = 100, push_pct = 60, drain_pct = 60, clear_pct = 0, val_mode = 0;
   integer burst = 0, assert_en = 0, arb_mode = 0, arb_keep = 0, min_cycles = 0;

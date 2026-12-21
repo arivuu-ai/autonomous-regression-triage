@@ -17,15 +17,17 @@ hiding another) can pass once the other cluster is fixed: after each round
 that accepts something, the rejected clusters are tried again on HEAD with the
 accepted fixes applied, first by re-checking the proposals they already have,
 then with a fresh conversation. Tests that triage found flaky count as failing
-only if they fail eight runs in a row, and are left out of the "no other job
-changed result" rule (a fix that broke a flaky test outright would go unseen).
+only if they fail eight runs in a row. For those tests only pass -> fail is held
+against a fix, and only after the job has failed a further 16 runs in a row on
+the candidate, so a fix that breaks a flaky test outright is still rejected.
 Before the gate rejects a fix because unrelated jobs changed, it reruns those
 jobs on both sides; a job that gives different answers on the same source
 marks its test flaky, which catches a flaky test that happened not to fail in
 the nightly itself.
 
 Edits are confined to rtl/ for RTL clusters and tb/ for testbench clusters, so
-an RTL bug cannot be "fixed" by weakening a checker. Requiring unrelated
+an RTL bug cannot be "fixed" by weakening a checker. If the culprit commit
+touched both sides ('mixed'), either side may be edited. Requiring unrelated
 failures to keep failing guards against a testbench fix that stops checking.
 
 Models are tried in tiers (--tiers, cheapest first). A tier gets MAX_ATTEMPTS
@@ -64,6 +66,7 @@ FIXDIR = sim.BUILD / "fix"
 JOBS = [(t, s) for t in regress.TESTS for s in regress.SEEDS]
 FLAKY = set()          # from triage.json, plus tests the gate sees flip
 RERUNS = 3
+BROKEN_TRIES = 16      # extra reruns before a flaky test's pass -> fail is held against a fix
 MAX_ROUNDS = 4
 
 
@@ -128,8 +131,18 @@ def first_error(log):
     return m.group(0) if m else "(no error line; did not reach TEST PASSED)"
 
 
+def allowed_dirs(c):
+    """Where a cluster's fix may edit: the side its culprit commit touched. A commit that
+    touched both rtl/ and tb/ ('mixed') may be fixed on either side."""
+    return {"RTL": ("rtl",), "testbench": ("tb",)}.get(c["category"], ("rtl", "tb"))
+
+
+def may_edit(allowed):
+    return " or ".join(a + "/" for a in allowed)
+
+
 def evidence(n, c, head_dir):
-    allowed = "rtl" if c["category"] == "RTL" else "tb"
+    allowed = allowed_dirs(c)
     rep = c["repro"]
     if BLIND:
         return allowed, evidence_blind(n, c, head_dir, allowed)
@@ -138,7 +151,7 @@ def evidence(n, c, head_dir):
         f"  {k}. {h['file']}:{h['start']}-{h['end']}  {h['evidence'] or 'no waveform evidence'}"
         for k, h in enumerate(c["hunks"], 1))
     first = "\n".join(f"  {s['signal']} ({s['kind']}) at {s['time_ps'] / 1000:g} ns" for s in c["waves"]["first"])
-    files = sorted(p for p in head_dir.glob("rtl/*.v")) + ([head_dir / "tb" / "tb.v"] if allowed == "tb" else [])
+    files = sorted(p for p in head_dir.glob("rtl/*.v")) + ([head_dir / "tb" / "tb.v"] if "tb" in allowed else [])
     src = "\n".join(f"<file path=\"{p.relative_to(head_dir)}\">\n{p.read_text()}</file>" for p in files)
     return allowed, f"""Cluster {n}: {len(c['jobs'])} failing jobs, category {c['category']}.
 Tests affected (count of failing seeds): {json.dumps(c['tests'])}
@@ -159,16 +172,17 @@ Shortest failing run ({rep['test']} seed {rep['seed']}) on the first-bad commit:
 <log>
 {log}</log>
 
-Source at HEAD. You may edit only files under {allowed}/.
+Source at HEAD. You may edit only files under {may_edit(allowed)}.
 {src}"""
 
 
 def evidence_blind(n, c, head_dir, allowed):
     rep = c["repro"]
     log = sim.run_vvp(head_dir / "sim.vvp", rep["test"], rep["seed"])
-    files = sorted(p for p in head_dir.glob("rtl/*.v")) + ([head_dir / "tb" / "tb.v"] if allowed == "tb" else [])
+    files = sorted(p for p in head_dir.glob("rtl/*.v")) + ([head_dir / "tb" / "tb.v"] if "tb" in allowed else [])
     src = "\n".join(f"<file path=\"{p.relative_to(head_dir)}\">\n{p.read_text()}</file>" for p in files)
-    where = "the design (rtl/)" if allowed == "rtl" else "the testbench (tb/); the design is believed correct"
+    where = {("rtl",): "the design (rtl/)", ("tb",): "the testbench (tb/); the design is believed correct"}.get(
+        allowed, "the design (rtl/) or the testbench (tb/)")
     return f"""Group {n}: {len(c['jobs'])} failing jobs. The fault is in {where}.
 Tests affected (count of failing seeds): {json.dumps(c['tests'])}
 First-error signatures seen: {json.dumps(c['signatures'])}
@@ -177,7 +191,7 @@ One failing run ({rep['test']} seed {rep['seed']}) at HEAD:
 <log>
 {log}</log>
 
-Source at HEAD. You may edit only files under {allowed}/.
+Source at HEAD. You may edit only files under {may_edit(allowed)}.
 {src}"""
 
 
@@ -188,9 +202,9 @@ def apply_and_run(n, attempt, proposal, allowed, head_dir):
     shutil.copytree(head_dir, d, ignore=shutil.ignore_patterns("sim.vvp"))
     diff = []
     for e in proposal.edits:
-        p = d / e.file
-        if not e.file.startswith(allowed + "/") or not p.is_file():
-            return None, f"Edit rejected: {e.file} is not an existing file under {allowed}/.", ""
+        p = (d / e.file).resolve()     # resolved, so rtl/../tb/tb.v does not count as under rtl/
+        if not any(p.is_relative_to((d / a).resolve()) for a in allowed) or not p.is_file():
+            return None, f"Edit rejected: {e.file} is not an existing file under {may_edit(allowed)}.", ""
         text = p.read_text()
         if text.count(e.old_text) != 1:
             return None, (f"Edit rejected: old_text occurs {text.count(e.old_text)} times in {e.file} "
@@ -222,17 +236,37 @@ def settle_flips(cluster_jobs, base_pass, logs, base_vvp, cand_vvp):
             FLAKY.add(t)
 
 
+def confirm_broken(cluster_jobs, base_pass, logs, cand_vvp):
+    """A flaky test's job that passed on the base and now fails: rerun it BROKEN_TRIES more times
+    on the candidate. If it passes once, that log replaces the failing one; if it never does, the
+    fix broke the test and judge() will say so."""
+    for j in JOBS:
+        if j in cluster_jobs or j[0] not in FLAKY or not base_pass[j] or sim.passed(logs[j]):
+            continue
+        for _ in range(BROKEN_TRIES):
+            log = sim.run_vvp(cand_vvp, *j)
+            if sim.passed(log):
+                logs[j] = log
+                break
+
+
 def gate(n, attempt, cluster_jobs, base_pass, logs, base_dir):
+    cand = FIXDIR / f"cluster{n}.try{attempt}" / "sim.vvp"
     why = judge(cluster_jobs, base_pass, logs)
     if why and "outside this cluster changed" in why:
-        settle_flips(cluster_jobs, base_pass, logs, base_dir / "sim.vvp", FIXDIR / f"cluster{n}.try{attempt}" / "sim.vvp")
+        settle_flips(cluster_jobs, base_pass, logs, base_dir / "sim.vvp", cand)
+        confirm_broken(cluster_jobs, base_pass, logs, cand)
         why = judge(cluster_jobs, base_pass, logs)
     return why
 
 
 def judge(cluster_jobs, head_pass, logs):
+    """None if the fix is accepted, else why not. A job outside the cluster counts as changed if
+    its result differs from the base; for a flaky test only pass -> fail counts (its failures on
+    the base may be noise), and gate() has already rerun those to rule noise out."""
     still = [j for j in cluster_jobs if not sim.passed(logs[j])]
-    changed = [j for j in JOBS if j not in cluster_jobs and j[0] not in FLAKY and sim.passed(logs[j]) != head_pass[j]]
+    changed = [j for j in JOBS if j not in cluster_jobs and sim.passed(logs[j]) != head_pass[j]
+               and (j[0] not in FLAKY or head_pass[j])]
     if not still and not changed:
         return None
     lines = []
@@ -267,7 +301,11 @@ LOCAL_LOCK = threading.Lock()
 
 
 class ModelError(Exception):
-    """The tier could not produce a usable proposal; the cluster escalates."""
+    """The tier could not produce a usable proposal; the cluster escalates. `partial` is what
+    the model had written when it stopped, if anything; tokens are counted when known."""
+    def __init__(self, msg, partial="", tin=0, tout=0):
+        super().__init__(msg)
+        self.partial, self.tin, self.tout = partial, tin, tout
 
 
 def ask_claude(messages):
@@ -289,7 +327,9 @@ def ask_claude(messages):
         raise ModelError("the model declined this request")
     if resp.stop_reason != "end_turn":
         raise ModelError(f"no usable proposal (stop_reason={resp.stop_reason})")
-    text = next(b.text for b in resp.content if b.type == "text")
+    text = next((b.text for b in resp.content if b.type == "text"), None)
+    if text is None:
+        raise ModelError("the reply had no text block")
     return text, resp.content, resp.usage.input_tokens, resp.usage.output_tokens
 
 
@@ -306,7 +346,11 @@ def ask_ollama(tier, messages):
                        "messages": [{"role": "system", "content": SYSTEM_BLIND if BLIND else SYSTEM}] + messages,
                        "options": {"temperature": 0, "num_ctx": LOCAL_CTX, "num_predict": LOCAL_MAX_OUT}}).encode()
     req = urllib.request.Request(base + "/api/chat", body, {"Content-Type": "application/json"})
-    deadline, text, data = time.time() + LOCAL_TIMEOUT, [], {}
+    deadline, text, thinking, data = time.time() + LOCAL_TIMEOUT, [], [], {}
+
+    def partial():
+        t = "".join(thinking)
+        return (f"<thinking>\n{t}\n</thinking>\n" if t else "") + "".join(text)
     try:
         with urllib.request.urlopen(req, timeout=LOCAL_IDLE) as r:
             for line in r:
@@ -314,20 +358,22 @@ def ask_ollama(tier, messages):
                 if data.get("error"):
                     raise ModelError(f"Ollama error: {data['error'][:200]}")
                 text.append(data.get("message", {}).get("content", ""))
+                thinking.append(data.get("message", {}).get("thinking") or "")
                 if data.get("done"):
                     break
                 if time.time() > deadline:
-                    raise ModelError(f"no complete reply within {LOCAL_TIMEOUT} s")
+                    raise ModelError(f"no complete reply within {LOCAL_TIMEOUT} s", partial())
             else:
                 raise ModelError("Ollama closed the stream before finishing")
     except urllib.error.HTTPError as e:
         raise ModelError(f"Ollama error {e.code}: {e.read().decode(errors='replace')[:200]}")
     except TimeoutError:
-        raise ModelError(f"Ollama at {base} sent nothing for {LOCAL_IDLE} s")
+        raise ModelError(f"Ollama at {base} sent nothing for {LOCAL_IDLE} s", partial())
     except (urllib.error.URLError, OSError, ValueError) as e:
         raise ModelError(f"could not reach Ollama at {base}: {e}")
     if data.get("done_reason") == "length":
-        raise ModelError(f"stopped at the length limit ({LOCAL_MAX_OUT}-token output cap or {LOCAL_CTX}-token context) without finishing")
+        raise ModelError(f"stopped at the length limit ({LOCAL_MAX_OUT}-token output cap or {LOCAL_CTX}-token context) without finishing",
+                         partial(), data.get("prompt_eval_count", 0), data.get("eval_count", 0))
     text = "".join(text)
     return text, text, data.get("prompt_eval_count", 0), data.get("eval_count", 0)
 
@@ -368,7 +414,7 @@ def fix_cluster(tiers, n, c, head_dir, head_pass, out=None, rnd=1):
         out = dict(n=n, culprit=c["culprit"], subject=c["subject"], category=c["category"],
                    jobs=len(cluster_jobs), accepted=False, tier=None, round=None, attempts=[], errors=[],
                    usage={t: dict(tokens_in=0, tokens_out=0, seconds=0.0) for t in tiers})
-    allowed = "rtl" if c["category"] == "RTL" else "tb"
+    allowed = allowed_dirs(c)
     seen = []
     for a in list(out["attempts"]):   # proposals from earlier rounds may pass on the new base
         prop = Proposal(**a["proposal"])
@@ -396,7 +442,13 @@ def fix_cluster(tiers, n, c, head_dir, head_pass, out=None, rnd=1):
                     prop, reply, tin, tout = ask(tier, messages, c["culprit"])
                 except ModelError as e:
                     out["errors"].append(f"{tier}: {e}")
-                    out["usage"][tier]["seconds"] += time.time() - t0
+                    u = out["usage"][tier]
+                    u["tokens_in"] += e.tin; u["tokens_out"] += e.tout; u["seconds"] += time.time() - t0
+                    if e.partial:      # kept so a stopped reply can be read: was it converging or looping?
+                        FIXDIR.mkdir(parents=True, exist_ok=True)
+                        f = FIXDIR / f"cluster{n}.round{rnd}.{len(out['errors'])}.partial.txt"
+                        f.write_text(e.partial)
+                        out["errors"][-1] += f" (partial output: {sim.rel(f)})"
                     break
                 u = out["usage"][tier]
                 u["tokens_in"] += tin; u["tokens_out"] += tout; u["seconds"] += time.time() - t0
@@ -438,7 +490,10 @@ def with_edits(head_dir, edits, name):
 
 def combined(results, head_dir):
     """Apply every accepted fix to one copy of HEAD and rerun the nightly."""
-    d = with_edits(head_dir, accepted_edits(results), "combined")
+    try:
+        d = with_edits(head_dir, accepted_edits(results), "combined")
+    except subprocess.CalledProcessError:      # each fix compiled on its own base; together they do not
+        d = None
     if d is None:
         return None
     return sum(not sim.passed(l) for l in sim.run_jobs(d / "sim.vvp", JOBS, FLAKY).values())
@@ -508,8 +563,11 @@ def main():
         if not any(r["accepted"] for r in got) or all(r["accepted"] for r in got):
             break
         # the next round's base: HEAD with everything accepted so far
-        base_dir = with_edits(head_dir, accepted_edits(results.values()), f"base{rnd + 1}")
-        if base_dir is None:
+        try:
+            base_dir = with_edits(head_dir, accepted_edits(results.values()), f"base{rnd + 1}")
+        except subprocess.CalledProcessError:
+            base_dir = None
+        if base_dir is None:       # fixes accepted side by side do not combine: stop, and report it below
             break
         base_pass = {j: sim.passed(l) for j, l in sim.run_jobs(base_dir / "sim.vvp", JOBS, FLAKY).items()}
     results = [results[n] for n, _ in clusters]

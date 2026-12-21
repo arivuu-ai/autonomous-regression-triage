@@ -32,7 +32,7 @@ def job(head, test, seed):
     log = OUT / "logs" / f"{test}.{seed}.log"
     log.write_text(head_line + body)
     status = "PASS" if sim.passed(body) else "FAIL"
-    return dict(test=test, seed=seed, status=status, log=str(log.relative_to(sim.ROOT))), injected
+    return dict(test=test, seed=seed, status=status, log=sim.rel(log)), injected
 
 
 def main():

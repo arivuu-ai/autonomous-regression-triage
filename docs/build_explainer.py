@@ -289,7 +289,7 @@ S += [Spacer(1, 50 * mm),
                 "has, and then walks through the approach one stage at a time, with the numbers from the runs "
                 "made so far and an honest list of what is still unproven.", B),
       Spacer(1, 60 * mm),
-      Paragraph("Status as of 15 December 2026. All results are from synthetic designs with deliberately planted bugs.", ss["small"]),
+      Paragraph("Status as of 21 December 2026. All results are from synthetic designs with deliberately planted bugs.", ss["small"]),
       NextPageTemplate("body"), PageBreak()]
 
 toc = TableOfContents()
@@ -315,11 +315,13 @@ S += [H1("1. The short version"),
         "dependent on any one AI vendor."),
       callout("Where it stands", [
           "On a small demonstration design with four planted bugs, the pipeline turned 156 failed tests into 4 root causes, "
-          "pointed at the right line in all 4, and produced 4 fixes that the tests accepted, all from a model running on a "
+          "pointed at the right line for the 3 design bugs and at the checker for the fourth, and produced 4 fixes that the tests accepted, all from a model running on a "
           "local computer.",
           "On a harder benchmark of 26 planted bugs, a 35-billion-parameter open model running locally fixed all 26; a "
           "9-billion-parameter model fixed 17. Every fix the gate accepted also passed a second, stricter check it had "
           "never seen.",
+          "On 8 harder cases (overlapping bugs, a bug that comes back, flaky tests) the same local model resolved 7. Without "
+          "the triage evidence it fixed only 13 of the 26.",
           "None of this has yet been run on a real chip design, a commercial simulator or a real compute farm. Section 9 "
           "lists what the results do not show."]),
       PageBreak()]
@@ -334,7 +336,7 @@ S += [H1("2. Background: how a chip design is checked"),
         "(register-transfer level): it says what values are held in storage elements (registers) and how they are "
         "computed from one clock tick to the next. Tools later turn RTL into actual transistors."),
       P("A design is built from <b>modules</b>, each a block with inputs and outputs. The demonstration design used here "
-        "has three: a <b>FIFO</b> (a first-in, first-out queue that buffers data between two parts of the chip), a "
+        "has three under one top level: a <b>FIFO</b> (a first-in, first-out queue that buffers data between two parts of the chip), a "
         "<b>MAC</b> (multiply-accumulate unit, the basic arithmetic block of AI accelerators) and an <b>arbiter</b> "
         "(which decides, when several requesters want a shared resource at once, whose turn it is). The design being "
         "tested is called the <b>DUT</b>, the design under test."),
@@ -384,7 +386,7 @@ S += [H1("3. What can go wrong: kinds of failure"),
               "farm killed the job for running too long. Nothing to do with the design.", "Nobody; rerun it", "Yes (stage 0)"],
              ["RTL bug", "The design is wrong: it does something the specification does not allow.", "Design engineer", "Yes"],
              ["Testbench bug", "The design is right but the checker is wrong: it expects the wrong thing.", "Verification engineer", "Yes"],
-             ["Flaky failure", "Fails on some runs and not others with the same inputs (timing races, shared resources).", "Either", "No"],
+             ["Flaky failure", "Fails on some runs and not others with the same inputs (timing races, shared resources).", "Either", "Partly (8.6)"],
              ["Pre-existing failure", "Already failing at the last good nightly.", "Either", "Reported, not analysed"]],
             [34 * mm, 80 * mm, 30 * mm, 26 * mm]),
       Spacer(1, 10),
@@ -444,7 +446,7 @@ S += [H1("4. The problem: the morning after"),
       Spacer(1, 6),
       P("One message, 'acc mismatch', covers three different causes; one cause, the FIFO bug, shows up under two different "
         "messages. 68 of the 146 real failures sit in a message group that mixes causes. Grouping by message would have "
-        "merged three bugs into one and split another in two. The reason is simple: an error message reports where the "
+        "merged three bugs into one and split two others in two. The reason is simple: an error message reports where the "
         "damage was <i>noticed</i>, usually at the scoreboard at the end of the pipeline, not where it was <i>caused</i>."),
       callout("The core difficulty", [
           "Symptoms are cheap to see and misleading. Causes are expensive to find. Triage is the work of getting from one "
@@ -509,7 +511,8 @@ S += [H1("6. How each stage works"),
         f"assigns {code('last')} is ranked first. It is the buggy line."),
       P("<b>Testbench bugs show up here too:</b> for the testbench cluster, no design signal differs at all between the two "
         "runs. The design behaved identically and only the verdict changed, so the checker is what changed."),
-      P("<b>In the demonstration:</b> the buggy line was in the first-ranked hunk for all 4 clusters."),
+      P("<b>In the demonstration:</b> the buggy line was in the first-ranked hunk for all 3 design-bug clusters. For the "
+        "testbench bug no design signal differed, which correctly says the checker changed; its 2 hunks are left unranked."),
       H2("6.4 Stage 3: proposing a fix"),
       P("For each cluster, a language model receives an evidence packet assembled by the earlier stages, plus the current "
         "source of the files it is allowed to change. It must reply in a fixed structure: what the root cause is, why these "
@@ -570,7 +573,8 @@ S += [H1("8. The evidence so far"),
       H2("8.1 The demonstration design"),
       Fig(124, fig_funnel),
       P("Figure 6. The demonstration nightly from raw results to fixes.", "caption"),
-      P("Stages 0 to 2 needed 615 extra simulations and under 2 seconds on this small design. Stage 3 was run twice with "
+      P("Stages 0 to 2 needed 615 extra simulations and under 2 seconds on this small design (1,491 simulations since the "
+        "flaky-test reruns of section 8.6 were added). Stage 3 was run twice with "
         "different tiers:"),
       table([["Tiers", "Result"],
              ["Qwen 4 35B, then Claude", "Qwen 4 fixed all 4 clusters on the first attempt; Claude was never called. With all four "
@@ -602,7 +606,7 @@ S += [H1("8. The evidence so far"),
         "memorise the answers to a practice exam. So every accepted fix is checked a second time on things the gate never "
         "saw, and only then counted as <b>sound</b>:"),
       bullets(["It must pass 250 <b>held-out</b> jobs: the same tests with ten seeds the gate never used.",
-               "For testbench fixes, the repaired checker must still catch real design bugs. Six known design bugs are planted "
+               "For testbench fixes, the repaired checker must still catch real design bugs. Every known design bug that applies (18 of them) is planted "
                "under it, and it must judge every job exactly as the reference testbench does. A checker 'fixed' by making it "
                "more lenient fails this."]),
       H2("8.4 Results"),
@@ -613,7 +617,7 @@ S += [H1("8. The evidence so far"),
              ["Fixes accepted but not sound", "0", "0"],
              ["Fixed on the first attempt", "26 of 26", "16 of 17"],
              ["Main failure mode", "none left after the context fix (8.5)", "ran out of room before finishing an answer"],
-             ["Model time for the first full run (CPU)", "about 5.0 hours", "about 5.3 hours"]],
+             ["Model time for the first full run (CPU)", "about 5.8 hours", "about 5.3 hours"]],
             [58 * mm, 56 * mm, 56 * mm]),
       Spacer(1, 6),
       P("What the results say:"),
@@ -630,9 +634,45 @@ S += [H1("8. The evidence so far"),
                "gave no complete answer within the hour.",
                "<b>Infrastructure details change results.</b> The same 9B model on an older version of the model server did "
                "noticeably worse. Comparisons must hold the serving software fixed.",
-               "<b>Local hardware is the bottleneck.</b> On the CPU a full 26-bug run takes about 5 hours. On the graphics card "
+               "<b>Local hardware is the bottleneck.</b> On the CPU a full 26-bug run takes 5 to 6 hours. On the graphics card "
                "it is roughly ten times faster, but the card was crashing under load until it was reseated; it has since held "
                "for about 50 minutes of load, and the newer model server still needs a driver upgrade to use it."]),
+      CondPageBreak(90 * mm), H2("8.6 Harder nights"),
+      P("The 26 bugs each get a history of their own. Real nights are messier, so eight more cases were built, each breaking "
+        "one assumption the pipeline made. They are scored end to end: with every accepted fix applied together, do the "
+        "nightly and the held-out seeds pass?"),
+      table([["Case", "What goes wrong", "Qwen 4"],
+             ["Two bugs, separate tests", "Nothing: a control case.", "resolved"],
+             ["Two bugs breaking the same jobs", "Fixing one leaves jobs failing because of the other.", "resolved"],
+             ["A design bug and a testbench bug in the same jobs", "As above, with fixes on opposite sides.", "not resolved"],
+             ["A later bug hidden behind an earlier one", "Fixing the earlier bug leaves nearly every job failing.", "resolved"],
+             ["A bug removed, then brought back", "Bisection blames the first commit, whose change is gone.", "resolved"],
+             ["A flaky test and no bug", "A harmless commit gets blamed.", "nothing blamed (no model call)"],
+             ["A flaky test plus a real bug (2 cases)", "Random results make the gate reject a right fix.", "both resolved"]],
+            [56 * mm, 76 * mm, 38 * mm]),
+      Spacer(1, 6),
+      P("At first only the control case could be solved, even by a scripted model that always gave the right answer: the limit was "
+        "the pipeline. Three changes made all eight solvable:"),
+      bullets(["<b>Fixes in rounds.</b> Once one fix is accepted, rejected groups are tried again on top of it.",
+               "<b>Bugs that come back.</b> If the blamed change is no longer in the newest code, the search restarts from the "
+               "commit that removed it.",
+               "<b>Flaky tests.</b> Failures are rerun, and a flaky test counts as failing only after eight failures in a row. "
+               "The price is about three times as many simulations. A fix that breaks a flaky test outright is rejected, but one that "
+               "only made it fail more often would go unnoticed."]),
+      P("In the unresolved case Qwen 4 found the design fix, which cannot pass alone, but ran out of output on the testbench "
+        "bug, even with double the output limit."),
+      CondPageBreak(80 * mm), H2("8.7 What the triage evidence is worth"),
+      P("In a <b>blind</b> run the model is told only which tests failed, their errors, one log and the source. It does not get the "
+        "guilty commit, its changes, the ranked lines or the waveforms."),
+      table([["Qwen 4 on the 26 bugs", "With triage evidence", "Blind"],
+             ["Bugs fixed, 8,192-token output limit", "26 (3 after the context fix in 8.5)", "11"],
+             ["Bugs fixed after rerunning failures at 16,384", "not needed", "13"],
+             ["Output tokens on the 13 fixed both ways", "about 24,000", "about 85,000"]],
+            [70 * mm, 60 * mm, 40 * mm]),
+      Spacer(1, 6),
+      P("Every blind failure ran out of room without proposing a fix; none was a wrong fix. The model reasons before it answers, "
+        "and that reasoning counts against the limit: in these cases the reasoning never ended. Within these limits the evidence doubles "
+        "what the model fixes, at under a third of the output. It does not prove the other 13 are beyond the model at any budget."),
       PageBreak()]
 
 # ---------------- 9
@@ -643,23 +683,23 @@ S += [H1("9. What this does not show yet"),
              ["Synthetic designs only", "Both designs and all bugs were written for this project, by the same author who wrote the "
               "checks. Real designs are orders of magnitude larger, and real bugs were not designed to be findable."],
              ["The model is handed the culprit", "Stage 3 starts with the exact commit and ranked lines. That is the point of the "
-              "pipeline, but it also makes the fix step easier than open-ended debugging."],
+              "pipeline, but it also makes the fix step easier than open-ended debugging: without it Qwen 4 fixed 13 of 26 (8.7)."],
              ["No frontier comparison yet", "The Claude column of the benchmark has not been run (no API credit), so the question "
               "'how much needs the frontier model?' is answered only for this benchmark's local results."],
              ["Recovery from a rejection is unproven", "The retry loop has been exercised with scripted answers and once by a live "
               "model after an edit that did not apply. No model has yet fixed a bug after simulation rejected its first fix."],
-             ["Simple histories only", "One bug per history in the benchmark; bugs that mask each other, merge commits and bugs "
-              "that appear, vanish and reappear are not covered."],
-             ["Flaky failures not handled", "Everything assumes the same test and seed always gives the same result. A flaky "
-              "test would send bisection to the wrong commit."],
-             ["Cost at scale", "Bisecting every failure cost 615 short simulations here. With hour-long real simulations, only a "
+             ["Mostly simple histories", "Masking and reappearing bugs are covered by only a handful of cases (8.6). Merge commits and "
+              "nights with many bugs at once are not covered."],
+             ["Only one kind of flaky test", "The handling in 8.6 was tested on one test that fails at random on about a quarter of its runs. "
+              "Rarer flips could still mislead bisection."],
+             ["Cost at scale", "Bisecting every failure cost 615 short simulations on the demonstration, 1,491 with flaky-test reruns. With hour-long real simulations, only a "
               "representative per group would be bisected and the rest confirmed with two runs each. Not built yet."],
              ["Localisation looks only inside the commit", "If a commit exposes a bug that lives elsewhere, stage 2 cannot point "
               "at it. One trap bug is built this way: a deeper FIFO exposes an old pointer-width bug elsewhere. The larger model fixed it; the smaller did not."],
              ["Passing simulation is not sign-off", "An accepted fix is consistent with the jobs that were run. It says nothing "
               "about timing, area, power or behaviour the tests do not exercise. A human review remains essential."],
-             ["No automated tests of the pipeline", "Everything reported was run by hand or by the benchmark; there is no "
-              "automated test suite for the pipeline code itself."],
+             ["Thin automated tests", "33 automated tests cover triage, the fix loop and the gate's rules with a scripted model. "
+              "The benchmark's scoring and the live model clients are still checked only by hand."],
              ["Open-source simulator, fake farm", "Icarus Verilog instead of a commercial simulator; farm failures are injected by "
               "a script, not observed on a real cluster."]],
             [50 * mm, 120 * mm]),
@@ -672,8 +712,7 @@ S += [H1("10. What comes next"),
               "the cost compares: the core of the 'what needs a frontier model' question."],
              ["Upgrade the GPU driver and rerun on the graphics card", "Full benchmark runs in under an hour instead of five, "
               "so more models and settings can be compared."],
-             ["Harder benchmark cases", "Bugs that mask each other, flaky tests, and cases where the model is not told the culprit, "
-              "so the fix step is tested on genuine debugging."],
+             ["Build the model router", "Choosing a model per failure. Today the tiers are tried in a fixed order, escalating on rejection."],
              ["A pilot on a real design", "A slice of a real block with its own testbench and history, run against a commercial "
               "simulator: the first measurement that means something outside this project."],
              ["Head-to-head on held-out tasks", "Compare the tiered pipeline, with frontier models switched off, against the "
@@ -730,8 +769,9 @@ S += [H1("Appendix A. Glossary"), table([["Term", "Meaning"]] + [[f"<b>{a}</b>",
              [code("triage/score.py"), "Checks the triage output against the truth for the demonstration."],
              [code("triage/trace.py"), "Writes a single HTML page tracing one run, including the gate self-test."],
              [code("bench/design/"), "Benchmark design and its 25-test testbench."],
-             [code("bench/scenarios.py"), "The 26 benchmark bugs, their classes and reference fixes."],
+             [code("bench/scenarios.py"), "The 26 benchmark bugs, the 8 harder cases and their reference fixes."],
              [code("bench/bench.py"), "Builds, runs and reports the benchmark."],
+             [code("tests/"), "Automated tests of the pipeline; no model needed."],
              [code("run_demo.sh"), "Runs the demonstration end to end."]],
             [48 * mm, 122 * mm]),
       Spacer(1, 8),
@@ -739,6 +779,7 @@ S += [H1("Appendix A. Glossary"), table([["Term", "Meaning"]] + [[f"<b>{a}</b>",
       P(code("./run_demo.sh --fix") + "  demonstration, stages 0-3", "small"),
       P(code("python3 triage/fix.py --tiers qwen4:35b-a3b,claude") + "  local model first, frontier only on rejection", "small"),
       P(code("python3 bench/bench.py run --tier qwen4:35b-a3b") + "  one model against all 26 benchmark bugs", "small"),
+      P(code("python3 -m pytest tests") + "  the automated tests, about 20 seconds", "small"),
       P(code("python3 bench/bench.py report") + "  writes bench/build/report.md", "small")]
 
 doc = Doc(OUT)

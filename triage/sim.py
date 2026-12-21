@@ -9,6 +9,13 @@ REPO = BUILD / "repo"
 _lock = threading.Lock()
 _count = itertools.count(1)
 sims_run = 0
+SIM_TIMEOUT = int(os.environ.get("SIM_TIMEOUT", 120))   # seconds for one simulation
+
+
+def rel(p):
+    """Path relative to the project if it is inside it, else absolute (a build dir may sit anywhere)."""
+    p = Path(p)
+    return str(p.relative_to(ROOT)) if p.is_relative_to(ROOT) else str(p)
 
 
 def tool(name):
@@ -22,7 +29,7 @@ def git(*args):
 
 def compile_dir(d):
     srcs = sorted(str(p) for p in (d / "rtl").glob("*.v")) + [str(d / "tb" / "tb.v")]
-    subprocess.run([tool("iverilog"), "-g2012", "-s", "tb", "-o", str(d / "sim.vvp"), *srcs], check=True)
+    subprocess.run([tool("iverilog"), "-g2012", "-s", "tb", "-o", str(d / "sim.vvp"), *srcs], check=True, capture_output=True)
     return d / "sim.vvp"
 
 
@@ -34,18 +41,30 @@ def snapshot(sha):
             d.mkdir(parents=True, exist_ok=True)
             tar = subprocess.run(["git", "-C", str(REPO), "archive", sha], check=True, capture_output=True).stdout
             subprocess.run(["tar", "-x", "-C", str(d)], input=tar, check=True)
-            compile_dir(d)
+            try:
+                compile_dir(d)
+            except subprocess.CalledProcessError:      # a commit that does not build fails every job
+                (d / "sim.vvp").write_text(BROKEN)
     return d
+
+
+BROKEN = "does not compile\n"
 
 
 def run_vvp(vvp_file, test, seed, dump=None):
     global sims_run
+    if Path(vvp_file).stat().st_size == len(BROKEN):
+        return "FATAL: this commit does not compile\n"
     cmd = [tool("vvp"), "-n", str(vvp_file), f"+TEST={test}", f"+SEED={seed}"]
     if dump:
         cmd.append(f"+DUMP={dump}")
     with _lock:
         sims_run = next(_count)
-    return subprocess.run(cmd, capture_output=True, text=True, timeout=120).stdout
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=SIM_TIMEOUT).stdout
+    except subprocess.TimeoutExpired as e:      # a hang is a failure of that job, not of the stage
+        out = e.stdout.decode(errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
+        return out + f"FATAL: simulation did not finish within {SIM_TIMEOUT} s (killed)\n"
 
 
 def run_jobs(vvp_file, jobs, flaky=(), tries=8):

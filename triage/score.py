@@ -54,10 +54,12 @@ def main():
         rel, snippet = g["truth"]
         lines = (sim.snapshot(c["culprit"]) / rel).read_text().splitlines()
         line = next(i for i, l in enumerate(lines, 1) if snippet in l)
-        ranked = [h for h in c["hunks"] if h["key"]] or c["hunks"]
+        ranked = [h for h in c["hunks"] if h["key"]]
         pos = next((k for k, h in enumerate(ranked, 1) if h["file"] == rel and h["start"] <= line <= h["end"]), None)
-        print(f"- {g['bug']}: category {'correct' if kind_ok else 'WRONG'} ({c['category']}), "
-              f"buggy line {rel}:{line} is in hunk ranked {pos} of {len(c['hunks'])}")
+        where = (f"is in hunk ranked {pos} of {len(c['hunks'])}" if pos else
+                 f"is in one of {len(c['hunks'])} hunks, none ranked (no waveform evidence)" if not ranked else
+                 f"is in a hunk with no waveform evidence; {len(ranked)} other hunks were ranked above it  <-- WRONG")
+        print(f"- {g['bug']}: category {'correct' if kind_ok else 'WRONG'} ({c['category']}), buggy line {rel}:{line} {where}")
 
 
 if __name__ == "__main__":

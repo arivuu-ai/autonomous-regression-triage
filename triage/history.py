@@ -5,7 +5,7 @@ import json, os, shutil, subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-BUILD = ROOT / "build"
+BUILD = Path(os.environ.get("TRIAGE_BUILD", ROOT / "build")).resolve()
 
 # Each patch is (file, old_text, new_text); old_text must occur exactly once.
 COMMITS = [

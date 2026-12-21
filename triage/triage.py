@@ -98,6 +98,8 @@ def bisect(commits, last_good, test, seed):
     steps = [[last_good, fails_at(last_good, test, seed)]]
     if steps[0][1]:
         return None, steps                # already failing at the last good nightly
+    if not commits:
+        return None, steps                # nothing landed since the last good nightly
     lo, hi = -1, len(commits) - 1
     while hi - lo > 1:
         mid = (lo + hi) // 2
@@ -127,7 +129,11 @@ def diff_hunks(parent, sha):
 
 def idents(lines):
     code = " ".join(l.split("//")[0] for l in lines)
-    lhs = set(re.findall(r"([A-Za-z_]\w*)\s*(?:\[[^\]]*\])?\s*<?=(?!=)", code)) - KEYWORDS
+    flat = code                           # `<=` inside parentheses is a comparison, not an assignment
+    while re.search(r"\([^()]*\)", flat):
+        flat = re.sub(r"\([^()]*\)", " ", flat)
+    flat = re.sub(r"\([^()]*$", " ", flat)      # a condition cut off by the end of the hunk
+    lhs = set(re.findall(r"([A-Za-z_]\w*)\s*(?:\[[^\]]*\])?\s*<?=(?!=)", flat)) - KEYWORDS
     every = set(re.findall(r"[A-Za-z_]\w*", code)) - KEYWORDS
     return lhs, every
 
@@ -137,7 +143,10 @@ def instance_map(snap):
     files = {p: p.read_text() for p in (snap / "rtl").glob("*.v")}
     out = {}
     for p, text in files.items():
-        mod = re.search(r"^\s*module\s+(\w+)", text, re.M).group(1)
+        mod = re.search(r"^\s*module\s+(\w+)", text, re.M)
+        if not mod:                       # a defines or package file
+            continue
+        mod = mod.group(1)
         pat = rf"^\s*{mod}\s*(?:#\s*\((?:[^()]|\([^()]*\))*\))?\s*(\w+)\s*\("
         out[f"rtl/{p.name}"] = {m for t in files.values() for m in re.findall(pat, t, re.M)} or {"dut"}
     return out
@@ -151,7 +160,10 @@ def localise(cluster, parent):
     bad_vcd = wave / f"{rep['test']}.{rep['seed']}.{sha[:8]}.fail.vcd"
     sim.run(parent, rep["test"], rep["seed"], dump=good_vcd)
     sim.run(sha, rep["test"], rep["seed"], dump=bad_vcd)
-    div, n_common, horizon = vcd.diverge(good_vcd, bad_vcd, until=rep["fail_ps"])
+    try:
+        div, n_common, horizon = vcd.diverge(good_vcd, bad_vcd, until=rep["fail_ps"])
+    except FileNotFoundError:             # no waveform (the commit does not compile): hunks stay unranked
+        div, n_common, horizon = {}, 0, 0
     first = sorted(div.items(), key=lambda kv: (kv[1][0], kv[1][1] != "reg", kv[0]))
     insts = instance_map(sim.snapshot(sha))
     hunks = diff_hunks(parent, sha)
@@ -175,7 +187,7 @@ def localise(cluster, parent):
     cluster.update(
         waves=dict(compared=n_common, diverging=len(div), horizon_ps=horizon,
                    first=[dict(signal=n, time_ps=t, kind=k) for n, (t, k) in first[:4]],
-                   good_vcd=str(good_vcd.relative_to(sim.ROOT)), bad_vcd=str(bad_vcd.relative_to(sim.ROOT))),
+                   good_vcd=sim.rel(good_vcd), bad_vcd=sim.rel(bad_vcd)),
         hunks=hunks)
 
 
@@ -261,7 +273,8 @@ def main():
         subject, author = sim.git("show", "-s", "--format=%s%n%an", sha).strip().split("\n")
         for f in members:          # HEAD is assumed bad and never simulated if bisection never got there
             fails_at(sha, f["test"], f["seed"])
-        rep = min(members, key=lambda f: (fail_time(_cache[(sha, f["test"], f["seed"])]), f["test"], f["seed"]))
+        rep = min(members, key=lambda f: (f["test"] in FLAKY,     # a flaky repro would compare two random runs
+                                          fail_time(_cache[(sha, f["test"], f["seed"])]), f["test"], f["seed"]))
         c = dict(culprit=sha, subject=subject, author=author, category=category, files=files,
                  jobs=[[f["test"], f["seed"]] for f in members],
                  tests=dict(Counter(f["test"] for f in members)),

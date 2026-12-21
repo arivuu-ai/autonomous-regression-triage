@@ -13,6 +13,11 @@ Needs `python3`, `git`, and `iverilog`/`vvp` on PATH or in `.tools/bin`
 (`ant auth login`, or set `ANTHROPIC_API_KEY`); it sends the design source to
 the API.
 
+    python3 -m pytest tests    # 33 tests, about 20 seconds, no model needed
+
+The tests run the demo end to end with a scripted model, build two of the harder benchmark
+cases, and check the gate's rules, bisection and the waveform comparison directly.
+
 ## What it does
 
 | Stage | Question | Method |
@@ -66,7 +71,7 @@ The four-bug demo is too easy to compare models. `bench/` is a harder test of st
   and cycle-accurate reference models.
 - `bench/scenarios.py` 26 seeded bugs. Each gets its own commit history (benign commits around
   one culprit), so a result on one bug is not confused by another.
-- `bench/bench.py build` builds every history, runs the nightly and triage, and checks that
+- `bench/bench.py build` builds the 26 histories (`--hard` builds the 8 harder ones), runs the nightly and triage, and checks that
   triage blames the seeded commit, that a reference fix passes the gate, and whether a plain
   `git revert` of the culprit would pass.
 - `bench/bench.py run --tier <tier> [--tag name]` runs one model against every bug;
@@ -84,13 +89,18 @@ The four-bug demo is too easy to compare models. `bench/` is a harder test of st
 The gate is the same as stage 3 (10 seeds x 25 tests). Because a gate can be passed by a fix
 that only fits the jobs it ran, each accepted fix is scored again as *sound* or not: it must
 pass 250 held-out jobs on seeds the gate never used, and a testbench fix must leave the
-checker judging six known RTL bugs exactly as the reference testbench does.
+checker judging known RTL bugs exactly as the reference testbench does. Every RTL bug in the
+catalogue that applies is planted (18 of 21 do), and at least one must fail the tests the fix
+repaired, or the fix is not called sound. This check first used only the six easy bugs; a review
+then built a testbench "fix" that made a status-register checker vacuous and still passed. All
+saved testbench fixes were re-scored with the wider check and stayed sound, except three in the
+`qwen3.5-9b-ollama0.23-gpu` column whose edits were not kept and could not be re-scored.
 
 Limits: the bugs were written by the same author as the checks, one bug per history, and the
 model is still handed the culprit commit. A pass rate here ranks models against each other on
 this design; it is not a pass rate on real RTL.
 
-### Results so far (local models, CPU only, 2026-12-14)
+### Results so far (local models, CPU only, 2026-12-14 and 12-15)
 
 | Class | Bugs | qwen3.5:9b | qwen4:35b-a3b |
 |---|---|---|---|
@@ -133,7 +143,7 @@ reference fix for its bug. Where even that fails, the limit is the pipeline, not
 | `rtl_and_tb_overlap` | as above, with one RTL bug and one testbench bug | rejected | resolves, round 2 |
 | `masked_crc_by_skid` | a later bug hides behind an earlier one in 180 jobs | rejected | resolves, round 2 |
 | `reappear_timer` | a bug that is removed and comes back; bisection blamed the first commit | no right fix existed | resolves |
-| `flaky_alone` | a test that fails about 40% of runs, with no new bug | blamed a benign commit (or crashed) | nothing blamed, nothing changed |
+| `flaky_alone` | a test that fails at random on about a quarter of runs (a third on the seeds it affects), with no new bug | blamed a benign commit (or crashed) | nothing blamed, nothing changed |
 | `flaky_plus_arb` | a real bug plus a flaky test elsewhere that flips under the gate | right fix rejected | resolves |
 | `flaky_plus_stall` | a flaky test with the same `[PERF]` error as the real bug, and solid at HEAD | right fix rejected | resolves |
 
@@ -153,27 +163,59 @@ and resolved in 25 of 25 consecutive builds. The changes:
   - A flaky test's job that does not really fail where it was blamed is set aside as noise.
   - Before rejecting a fix because unrelated jobs changed, the gate reruns them on both sides. A job
     that gives two answers on the same source marks its test flaky.
-  - Flaky tests are left out of the gate's "no other job changed" rule.
+  - For a flaky test, the gate's "no other job changed" rule counts only pass to fail, and only
+    after the job fails 16 more runs in a row with the fix applied.
 - **A crash** found while building these: when a flaky job passed at every commit bisection tried,
   triage blamed HEAD without simulating it and then failed.
 
 Costs and limits of these changes:
-- Triage now runs about 3 times as many simulations: 557 to 1,817 on the largest case. That is fine
+- Triage now runs about 3 times as many simulations: 557 to 1,817 on `crc_no_reinit`, and 2.5 to 3 times on the ten cases checked. That is fine
   here, but at real simulation cost the reruns would need sampling.
-- A fix that broke a flaky test outright would go unnoticed by the gate.
+- A fix that makes an unrelated flaky test fail more often, without breaking it outright, would go
+  unnoticed by the gate.
+- Fixes accepted in the same round are each checked alone. The report gives the number of jobs
+  failing with all of them applied, but nothing rejects a pair that only fails together.
 - On 10 of the original 26 cases, rerun on copies, triage blames the same commits and ranks the same
   hunks as before. The 26 were not rebuilt in place, which would discard the saved model results.
-- No real model has been run on these cases yet.
+
+**Qwen 4 on these cases** (qwen4:35b-a3b on the CPU, 2026-12-18, `LOCAL_CTX=32768 LOCAL_MAX_OUT=8192`):
+7 of 8 resolved. One of the 7, `flaky_alone`, needs no model call, so 6 of the 7 that need a fix.
+- `two_bugs_overlap` and `masked_crc_by_skid` resolved through the rounds: the right fix was rejected in
+  round 1, then accepted unchanged in round 2 once the other bug was fixed.
+- `rtl_and_tb_overlap` did not resolve. Qwen 4 proposed the right RTL fix, which cannot pass alone, but
+  hit the output limit on the testbench bug, so no fix was accepted and there was no second round.
+  A rerun at 16,384 output tokens and a 40k context ended the same way.
 
 `python3 bench/bench.py run --blind ...` runs the original 26 with the model told only the failing
 tests, their errors, one failing log at HEAD and the source. It does not get the culprit commit, its
 diff, the ranked hunks or the waveforms, which measures how much stages 1-2 are worth to the model.
 
+| Qwen 4 (qwen4:35b-a3b, CPU) | With triage evidence | Blind |
+|---|---|---|
+| Sound fixes, 8,192-token output limit | 26 of 26 (3 of them on a rerun with the 32k context) | 11 of 26 |
+| Sound fixes, adding a rerun of the 15 failures at 16,384 tokens and a 40k context | not needed | 13 of 26 |
+| Fixes rejected by the gate | 0 | 0 |
+| Output tokens on the 13 bugs fixed both ways | 23,815 | 84,581 |
+
+All 13 remaining blind failures stopped at the length limit without proposing a fix; none was a wrong
+fix. With the evidence, no accepted fix needed more than 7,331 output tokens. So on this benchmark
+triage evidence doubles what this model fixes within these limits and cuts its output about 3.5 times.
+It does not show that the 13 are beyond the model at any budget. Qwen 4 reasons before it answers, and
+that reasoning counts against the output limit, so "stopped at the length limit" here means the
+reasoning never ended. Those runs did not keep it. `fix.py` now saves the reasoning and partial answer
+of any stopped reply under `fix.<tag>/`. One blind failure, `tb_timer_period`, was rerun with that in
+place (2026-12-21): the model had named the right line and the right fix in the first eighth of its
+reasoning (line 40 of 313), then kept doubting it and re-checking other suspects until it was cut off. It was not
+looping (121 of 123 lines distinct). So at least that failure is a model that would not stop
+deliberating, not one that could not find the bug. One case is not the other twelve; a cap on
+reasoning, or a second turn that asks for the answer from the saved reasoning, is the obvious test.
+
 ## What this does not show
 
-- The result is perfect because the setup is kind: tiny design, linear history, bugs that never mask each other, deterministic seeds, millisecond simulations. Treat it as a demonstration of the method, not a measurement.
-- Bisecting every failure cost 615 simulations here. At real simulation cost you would bisect one representative per (signature, test) bucket and confirm the rest with two runs each.
+- The result is perfect because the setup is kind: tiny design, linear history, one bug at a time outside the 8 harder cases, mostly deterministic seeds, millisecond simulations. Treat it as a demonstration of the method, not a measurement.
+- Bisecting every failure cost 615 simulations on the demo, and 1,491 since the flaky-test reruns were added. At real simulation cost you would bisect one representative per (signature, test) bucket and confirm the rest with two runs each.
 - Localisation only chooses among lines the culprit commit changed. It does no driver tracing, so a bug exposed by a commit but living elsewhere would be missed.
 - Flaky failures are handled only for the kind in the benchmark (a test that flips at random); merge commits, failures already present at the last good nightly (reported as "pre-existing" but not analysed) and formal counterexamples are not handled.
 - Stage 3 passing simulation means the fix is consistent with these 260 jobs, nothing more. It says nothing about timing, area or untested behaviour, and the model sees the culprit diff, so on bugs this small a correct fix is not a hard test of it.
-- The testbench guard is weak: a testbench fix is only required to leave unrelated failures failing. A subtly loosened checker could pass.
+- The testbench guard in the pipeline itself is weak: a testbench fix is only required to leave unrelated failures failing. A subtly loosened checker could pass; only the benchmark plants known bugs under the repaired checker.
+- A simulation that runs over 120 seconds is killed and counted as a failure, and a commit that does not compile fails every job, so bisection blames it.

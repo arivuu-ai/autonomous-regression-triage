@@ -119,7 +119,7 @@ def gate_selftest(tri, head_dir, head_pass):
     for name, file, old, new in BAD_FIXES:
         p = fix.Proposal(root_cause="", why_these_tests_fail="", confidence="low", review_notes="",
                          edits=[fix.Edit(file=file, old_text=old, new_text=new)])
-        logs, why, _ = fix.apply_and_run("selftest", 0, p, "rtl", head_dir)
+        logs, why, _ = fix.apply_and_run("selftest", 0, p, ("rtl",), head_dir)
         why = why or fix.judge(jobs, head_pass, logs) or "ACCEPTED"
         rows.append(f"<tr><td>{E(name)}</td><td class='{'no' if why == 'ACCEPTED' else 'ok'}'>"
                     f"{'accepted' if why == 'ACCEPTED' else 'rejected'}</td><td><pre>{E(why[:330])}</pre></td></tr>")
@@ -174,7 +174,7 @@ def main():
 Each model proposal is checked by rerunning all {len(fix.JOBS)} jobs.</p>
 </main></body></html>"""
     (REPORT / "trace.html").write_text(page)
-    print(f"wrote {(REPORT / 'trace.html').relative_to(sim.ROOT)}")
+    print(f"wrote {sim.rel(REPORT / 'trace.html')}")
 
 
 if __name__ == "__main__":
