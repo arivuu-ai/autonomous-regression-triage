@@ -180,3 +180,28 @@ def test_comparison_is_not_mistaken_for_an_assignment():
 def test_bisect_with_no_commits_in_range(monkeypatch):
     monkeypatch.setattr(triage, "fails_at", lambda *a: False)
     assert triage.bisect([], "good", "t", 1)[0] is None
+
+
+def test_finish_turn_answers_from_saved_reasoning(monkeypatch):
+    """A reply cut off while reasoning gets one more turn, with reasoning off and the reasoning handed back."""
+    import io, json, urllib.request
+    answer = dict(root_cause="r", why_these_tests_fail="w", confidence="low", edits=[], review_notes="")
+    replies = [dict(message=dict(content="", thinking="it is the timer model"), done=True, done_reason="length",
+                    prompt_eval_count=100, eval_count=50),
+               dict(message=dict(content=json.dumps(answer)), done=True, done_reason="stop", prompt_eval_count=160, eval_count=20)]
+    sent = []
+
+    def urlopen(req, timeout):
+        sent.append(json.loads(req.data))
+        return io.BytesIO(json.dumps(replies[len(sent) - 1]).encode() + b"\n")
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(fix, "LOCAL_FINISH", 0)
+    with pytest.raises(fix.ModelError) as e:
+        fix.ask_ollama("m", [{"role": "user", "content": "p"}])
+    assert "length limit" in str(e.value) and "timer model" in e.value.partial and e.value.tout == 50
+    sent.clear()
+    monkeypatch.setattr(fix, "LOCAL_FINISH", 4096)
+    prop, _, tin, tout = fix.ask("m", [{"role": "user", "content": "p"}])
+    assert prop.root_cause == "r" and (tin, tout) == (260, 70) and fix.LAST.finished
+    assert sent[1]["think"] is False and "it is the timer model" in sent[1]["messages"][-1]["content"]
+    assert sent[1]["options"]["num_predict"] == 4096 and "think" not in sent[0]

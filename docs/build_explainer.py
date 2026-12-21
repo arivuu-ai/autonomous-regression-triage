@@ -644,7 +644,7 @@ S += [H1("8. The evidence so far"),
       table([["Case", "What goes wrong", "Qwen 4"],
              ["Two bugs, separate tests", "Nothing: a control case.", "resolved"],
              ["Two bugs breaking the same jobs", "Fixing one leaves jobs failing because of the other.", "resolved"],
-             ["A design bug and a testbench bug in the same jobs", "As above, with fixes on opposite sides.", "not resolved"],
+             ["A design bug and a testbench bug in the same jobs", "As above, with fixes on opposite sides.", "resolved, only with a finish turn (8.7)"],
              ["A later bug hidden behind an earlier one", "Fixing the earlier bug leaves nearly every job failing.", "resolved"],
              ["A bug removed, then brought back", "Bisection blames the first commit, whose change is gone.", "resolved"],
              ["A flaky test and no bug", "A harmless commit gets blamed.", "nothing blamed (no model call)"],
@@ -659,20 +659,29 @@ S += [H1("8. The evidence so far"),
                "<b>Flaky tests.</b> Failures are rerun, and a flaky test counts as failing only after eight failures in a row. "
                "The price is about three times as many simulations. A fix that breaks a flaky test outright is rejected, but one that "
                "only made it fail more often would go unnoticed."]),
-      P("In the unresolved case Qwen 4 found the design fix, which cannot pass alone, but ran out of output on the testbench "
-        "bug, even with double the output limit."),
+      P("In the design-plus-testbench case Qwen 4 first found the design fix, which cannot pass alone, but ran out of output on "
+        "the testbench bug, even with double the output limit. A rerun with the finish turn of section 8.7 resolved it."),
       CondPageBreak(80 * mm), H2("8.7 What the triage evidence is worth"),
       P("In a <b>blind</b> run the model is told only which tests failed, their errors, one log and the source. It does not get the "
         "guilty commit, its changes, the ranked lines or the waveforms."),
       table([["Qwen 4 on the 26 bugs", "With triage evidence", "Blind"],
              ["Bugs fixed, 8,192-token output limit", "26 (3 after the context fix in 8.5)", "11"],
              ["Bugs fixed after rerunning failures at 16,384", "not needed", "13"],
-             ["Output tokens on the 13 fixed both ways", "about 24,000", "about 85,000"]],
+             ["Bugs fixed after a further rerun with a finish turn", "not needed", "22"],
+             ["Wrong proposals the gate had to reject", "0", "15"],
+             ["Output tokens on 13 fixed both ways, no finish turn", "about 24,000", "about 85,000"]],
             [70 * mm, 60 * mm, 40 * mm]),
       Spacer(1, 6),
-      P("Every blind failure ran out of room without proposing a fix; none was a wrong fix. The model reasons before it answers, "
-        "and that reasoning counts against the limit: in these cases the reasoning never ended. Within these limits the evidence doubles "
-        "what the model fixes, at under a third of the output. It does not prove the other 13 are beyond the model at any budget."),
+      P("Without help, every blind failure ran out of room without proposing a fix. The model reasons before it answers, and that "
+        "reasoning counts against the limit: in these cases the reasoning never ended. In one saved case the model had named the "
+        "right line early, then kept re-checking other suspects until it was cut off."),
+      P("A <b>finish turn</b> tests that reading: when the model runs out of room while reasoning, it is handed its reasoning back, "
+        "told to stop reasoning, and asked for its answer. Rerunning the 13 failures with it fixed 9 more, 8 of them through a finish "
+        "turn. Of the 4 still unfixed, 3 used all their attempts on wrong fixes that the gate rejected, and 1 ran out of room even in "
+        "the finish turn."),
+      P("So the gap in bugs fixed is 26 against 22, not 26 against 13: most of the earlier gap was a model that would not stop "
+        "deliberating. What the evidence still buys here is the last four bugs, no wrong proposals instead of fifteen, and under a "
+        "third of the output. The blind figure is the best of three runs, which flatters it slightly."),
       PageBreak()]
 
 # ---------------- 9
@@ -683,7 +692,7 @@ S += [H1("9. What this does not show yet"),
              ["Synthetic designs only", "Both designs and all bugs were written for this project, by the same author who wrote the "
               "checks. Real designs are orders of magnitude larger, and real bugs were not designed to be findable."],
              ["The model is handed the culprit", "Stage 3 starts with the exact commit and ranked lines. That is the point of the "
-              "pipeline, but it also makes the fix step easier than open-ended debugging: without it Qwen 4 fixed 13 of 26 (8.7)."],
+              "pipeline, but it also makes the fix step easier than open-ended debugging: without it Qwen 4 fixed 22 of 26, and only with a second turn that forces an answer (8.7)."],
              ["No frontier comparison yet", "The Claude column of the benchmark has not been run (no API credit), so the question "
               "'how much needs the frontier model?' is answered only for this benchmark's local results."],
              ["Recovery from a rejection is unproven", "The retry loop has been exercised with scripted answers and once by a live "

@@ -58,6 +58,7 @@ MODEL = "claude-opus-5-5"
 OLLAMA = "http://" + os.environ.get("OLLAMA_HOST", "127.0.0.1:11434").removeprefix("http://")
 LOCAL_CTX = int(os.environ.get("LOCAL_CTX", 16384))   # context window requested from Ollama
 LOCAL_MAX_OUT = int(os.environ.get("LOCAL_MAX_OUT", 8192))      # output cap (includes thinking tokens): small models can run away inside a JSON string
+LOCAL_FINISH = int(os.environ.get("LOCAL_FINISH", 0))      # output tokens for a finish turn after reasoning hits the cap; 0 = off
 LOCAL_IDLE = int(os.environ.get("LOCAL_IDLE", 300))       # seconds without a streamed chunk (covers model load and prompt read)
 LOCAL_TIMEOUT = int(os.environ.get("LOCAL_TIMEOUT", 1200))  # seconds for one whole reply
 MAX_ATTEMPTS = 3
@@ -333,8 +334,21 @@ def ask_claude(messages):
     return text, resp.content, resp.usage.input_tokens, resp.usage.output_tokens
 
 
-def ask_ollama(tier, messages):
+FINISH = """You ran out of room while reasoning, before giving an answer. Your reasoning so far is below. \
+Do not reason any further: give your best answer now, in the required JSON format.
+
+<reasoning>
+{}
+</reasoning>"""
+LAST = threading.local()      # .finished: the last local reply came from a finish turn
+
+
+def ask_ollama(tier, messages, finish=None):
     """Local model through Ollama, output constrained to SCHEMA by the decoder.
+
+    With LOCAL_FINISH=<tokens> set, a reply that hits the length limit while the model is still
+    reasoning gets one more turn: the reasoning is handed back and the model is asked to answer
+    from it, with reasoning switched off and <tokens> of output. `finish` is that second turn.
 
     A tier is a model name, optionally `model@host:port` to use a server other than OLLAMA_HOST.
     The reply is streamed so a stalled server is noticed: the request is abandoned if no chunk
@@ -342,9 +356,12 @@ def ask_ollama(tier, messages):
     """
     model, _, host = tier.partition("@")
     base = "http://" + host if host else OLLAMA
-    body = json.dumps({"model": model, "stream": True, "format": SCHEMA,
-                       "messages": [{"role": "system", "content": SYSTEM_BLIND if BLIND else SYSTEM}] + messages,
-                       "options": {"temperature": 0, "num_ctx": LOCAL_CTX, "num_predict": LOCAL_MAX_OUT}}).encode()
+    LAST.finished = bool(finish)
+    body = json.dumps({"model": model, "stream": True, "format": SCHEMA, **({"think": False} if finish else {}),
+                       "messages": [{"role": "system", "content": SYSTEM_BLIND if BLIND else SYSTEM}] + messages
+                       + ([{"role": "user", "content": FINISH.format(finish)}] if finish else []),
+                       "options": {"temperature": 0, "num_ctx": LOCAL_CTX,
+                                   "num_predict": LOCAL_FINISH if finish else LOCAL_MAX_OUT}}).encode()
     req = urllib.request.Request(base + "/api/chat", body, {"Content-Type": "application/json"})
     deadline, text, thinking, data = time.time() + LOCAL_TIMEOUT, [], [], {}
 
@@ -371,6 +388,14 @@ def ask_ollama(tier, messages):
         raise ModelError(f"Ollama at {base} sent nothing for {LOCAL_IDLE} s", partial())
     except (urllib.error.URLError, OSError, ValueError) as e:
         raise ModelError(f"could not reach Ollama at {base}: {e}")
+    tin, tout = data.get("prompt_eval_count", 0), data.get("eval_count", 0)
+    if data.get("done_reason") == "length" and LOCAL_FINISH and not finish and "".join(thinking).strip():
+        try:
+            text, _, tin2, tout2 = ask_ollama(tier, messages, finish="".join(thinking))
+        except ModelError as e:
+            raise ModelError(f"{e} (finish turn, after reasoning hit the {LOCAL_MAX_OUT}-token cap)",
+                             partial() + "\n<finish_turn>\n" + e.partial, tin + e.tin, tout + e.tout)
+        return text, text, tin + tin2, tout + tout2
     if data.get("done_reason") == "length":
         raise ModelError(f"stopped at the length limit ({LOCAL_MAX_OUT}-token output cap or {LOCAL_CTX}-token context) without finishing",
                          partial(), data.get("prompt_eval_count", 0), data.get("eval_count", 0))
@@ -439,7 +464,9 @@ def fix_cluster(tiers, n, c, head_dir, head_pass, out=None, rnd=1):
             with (LOCAL_LOCK if "replay:" not in tier and tier != "claude" else contextlib.nullcontext()):
                 t0 = time.time()
                 try:
+                    LAST.finished = False
                     prop, reply, tin, tout = ask(tier, messages, c["culprit"])
+                    fin = LAST.finished
                 except ModelError as e:
                     out["errors"].append(f"{tier}: {e}")
                     u = out["usage"][tier]
@@ -456,7 +483,8 @@ def fix_cluster(tiers, n, c, head_dir, head_pass, out=None, rnd=1):
             logs, feedback, diff = apply_and_run(n, k, prop, allowed, head_dir)
             if logs is not None:
                 feedback = gate(n, k, cluster_jobs, head_pass, logs, head_dir)
-            out["attempts"].append(dict(tier=tier, round=rnd, proposal=prop.model_dump(), diff=diff, rejected_because=feedback))
+            out["attempts"].append(dict(tier=tier, round=rnd, proposal=prop.model_dump(), diff=diff, rejected_because=feedback,
+                                        **({"finish_turn": True} if fin else {})))
             if feedback is None:
                 out["accepted"], out["tier"], out["round"] = True, tier, rnd
                 return out

@@ -60,6 +60,8 @@ A tier is `claude` (Claude API), an Ollama model name, or `model@host:port` for 
 server. Each tier gets three attempts with the gate's feedback, then the cluster moves to the
 next tier with a fresh conversation. Local calls are streamed and abandoned after `LOCAL_IDLE`
 seconds of silence or `LOCAL_TIMEOUT` seconds in total, so a stuck server costs minutes.
+`LOCAL_FINISH=<tokens>` (off by default) gives a local model that hits the output limit while still
+reasoning one more turn to answer from that reasoning, with reasoning switched off.
 `replay:<file>` is a scripted tier for testing the loop without a model.
 
 ## Fix benchmark (`bench/`)
@@ -182,9 +184,13 @@ Costs and limits of these changes:
 7 of 8 resolved. One of the 7, `flaky_alone`, needs no model call, so 6 of the 7 that need a fix.
 - `two_bugs_overlap` and `masked_crc_by_skid` resolved through the rounds: the right fix was rejected in
   round 1, then accepted unchanged in round 2 once the other bug was fixed.
-- `rtl_and_tb_overlap` did not resolve. Qwen 4 proposed the right RTL fix, which cannot pass alone, but
-  hit the output limit on the testbench bug, so no fix was accepted and there was no second round.
-  A rerun at 16,384 output tokens and a 40k context ended the same way.
+- `rtl_and_tb_overlap` did not resolve in that run. Qwen 4 proposed the right RTL fix, which cannot
+  pass alone, but hit the output limit on the testbench bug, so no fix was accepted and there was no
+  second round. A rerun at 16,384 output tokens and a 40k context ended the same way.
+- With the finish turn described below (`LOCAL_FINISH=4096`, 2026-12-22) it resolves: the testbench
+  fix came from a finish turn and was accepted in round 1, and the RTL fix was then accepted in
+  round 2. That took 5 attempts and 62 minutes of model time. So all 8 resolve with Qwen 4, the
+  eighth only with the finish turn.
 
 `python3 bench/bench.py run --blind ...` runs the original 26 with the model told only the failing
 tests, their errors, one failing log at HEAD and the source. It does not get the culprit commit, its
@@ -194,21 +200,39 @@ diff, the ranked hunks or the waveforms, which measures how much stages 1-2 are 
 |---|---|---|
 | Sound fixes, 8,192-token output limit | 26 of 26 (3 of them on a rerun with the 32k context) | 11 of 26 |
 | Sound fixes, adding a rerun of the 15 failures at 16,384 tokens and a 40k context | not needed | 13 of 26 |
-| Fixes rejected by the gate | 0 | 0 |
-| Output tokens on the 13 bugs fixed both ways | 23,815 | 84,581 |
+| Sound fixes, adding a rerun of the remaining 13 with a finish turn (`LOCAL_FINISH=4096`) | not needed | 22 of 26 |
+| Proposals rejected by the gate | 0 | 0 before the finish turn, 15 with it |
+| Output tokens on the 13 bugs fixed both ways without a finish turn | 23,815 | 84,581 |
 
-All 13 remaining blind failures stopped at the length limit without proposing a fix; none was a wrong
-fix. With the evidence, no accepted fix needed more than 7,331 output tokens. So on this benchmark
-triage evidence doubles what this model fixes within these limits and cuts its output about 3.5 times.
-It does not show that the 13 are beyond the model at any budget. Qwen 4 reasons before it answers, and
-that reasoning counts against the output limit, so "stopped at the length limit" here means the
-reasoning never ended. Those runs did not keep it. `fix.py` now saves the reasoning and partial answer
-of any stopped reply under `fix.<tag>/`. One blind failure, `tb_timer_period`, was rerun with that in
-place (2026-12-21): the model had named the right line and the right fix in the first eighth of its
-reasoning (line 40 of 313), then kept doubting it and re-checking other suspects until it was cut off. It was not
-looping (121 of 123 lines distinct). So at least that failure is a model that would not stop
-deliberating, not one that could not find the bug. One case is not the other twelve; a cap on
-reasoning, or a second turn that asks for the answer from the saved reasoning, is the obvious test.
+The blind column is the best of three runs, so it flatters blind mode slightly: each rerun is also a
+fresh sample.
+
+Without a finish turn, every blind failure stopped at the length limit without proposing a fix. Qwen 4
+reasons before it answers, and that reasoning counts against the output limit, so "stopped at the
+length limit" means the reasoning never ended. `fix.py` saves the reasoning and partial answer of any
+stopped reply under `fix.<tag>/`. A probe of `tb_timer_period` (2026-12-21) showed the model naming
+the right line and fix in the first eighth of its reasoning (line 40 of 313), then re-checking other
+suspects until it was cut off.
+
+The **finish turn** tests that reading. With `LOCAL_FINISH=<tokens>` set, a reply that hits the output
+limit while still reasoning gets one more turn: the saved reasoning is handed back, reasoning is
+switched off, and the model is asked for its answer. It is off by default, so the other columns are
+unchanged. Rerunning the 13 blind failures with it (2026-12-21, CPU, 8.9 hours of model time,
+588,740 tokens in and 222,148 out):
+
+- 9 of the 13 now get a sound fix. In 8 of them the accepted answer came from a finish turn; the
+  ninth, `skid_fsm_rewrite`, finished its reasoning unaided this time, which is sampling luck.
+- Every other attempt in the run also needed the finish turn. Blind, at this limit, this model almost
+  never stops reasoning by itself.
+- 3 of the 4 that still fail (`csr_w1c_priority`, `timer_reload_port`, `wrap_fix_broke_sat`) used all
+  three attempts on wrong fixes, each rejected by the gate.
+- The fourth, `event_bundle`, had one wrong fix rejected and then ran out of room inside the finish
+  turn itself.
+
+So the earlier "26 against 13" overstated what the evidence is worth in fixes. Most of that gap was a
+model that would not stop deliberating, and a cheap second turn closes it to 26 against 22. What the
+evidence still buys on this benchmark: the last four bugs, far fewer wrong proposals for the gate to
+catch (0 against 15), and about 3.5 times less output. On the original 26 the finish turn has not been tried with the evidence, where it was not needed.
 
 ## What this does not show
 

@@ -40,7 +40,7 @@ flowchart TD
 | **bench** | Builds one history per benchmark case, runs one model over them, with or without triage evidence, and re-checks accepted fixes on held-out seeds. | 19 functions | ⚪ not gated |
 | **scenarios** | The catalogue of 26 seeded bugs, 8 harder multi-bug or flaky cases and 10 harmless commits, with reference fixes. | 9 functions | ⚪ not gated |
 | **build_explainer** | Generates the 20-page PDF explainer of the problem, the pipeline and the benchmark results with ReportLab. | 22 functions | ⚪ not gated |
-| **fix** | Asks model tiers for edits per failure cluster, reruns the nightly on them, retries rejected clusters in rounds, and keeps any reply the model did not finish. | 21 functions | ⚪ not gated |
+| **fix** | Asks each model tier for a fix per cluster, gates it by simulation in rounds, and can give a local model that ran out of room one turn to answer. | 21 functions | ⚪ not gated |
 | **history** | Turns a clean design plus a list of patches into a git history, and records which commit holds which bug. | 4 functions | ⚪ not gated |
 | **regress** | Runs every test and seed at the newest commit, writes one log per job, and injects a few fake farm failures. | 2 functions | ⚪ not gated |
 | **score** | Checks the four-bug demo's triage output against the recorded ground truth; it does not work on benchmark histories. | 1 function | ⚪ not gated |
@@ -72,8 +72,8 @@ flowchart TD
 - Recovery from a rejection by a live model, once: on top_tidy_signed the 9B model's first edit did not match the source, it was told so, and its second attempt was accepted and sound.
 - Rerun of the 9B model's 9 unfixed bugs with a 32768-token context (CPU, same server): none fixed; 4 still hit the length limit, 1 had three attempts rejected, 4 timed out at 3600 s, so its failures are not a context-window artefact.
 - Harder cases: with a scripted perfect model all 8 resolve end to end, and the 3 flaky ones did so in 25 of 25 consecutive builds.
-- Harder cases with qwen4:35b-a3b on CPU: 7 of 8 resolved, one of which needs no model call; rtl_and_tb_overlap stopped at the length limit, also with the limit doubled.
-- Blind mode with qwen4:35b-a3b: 11 of 26 fixed at 8192 output tokens and 13 of 26 after rerunning the failures at 16384, against 26 of 26 with triage evidence; every blind failure stopped at the length limit.
+- Harder cases with qwen4:35b-a3b on CPU: 7 of 8 resolved, one of which needs no model call; rtl_and_tb_overlap stopped at the length limit, also with the limit doubled, and resolves in a rerun with the finish turn.
+- Blind mode with qwen4:35b-a3b: 11 of 26 fixed at 8192 output tokens, 13 after rerunning failures at 16384, and 22 after rerunning the rest with a finish turn (LOCAL_FINISH) that asks for the answer from the saved reasoning; 26 of 26 with triage evidence. Of the 4 still unfixed, 3 were wrong fixes the gate rejected.
 - Independent review on 2026-12-21: about fifteen defects found and fixed, among them a benchmark check that passed a hollow testbench fix, an edit-path loophole, and crashes on hung simulations and non-compiling commits; every saved testbench fix stayed sound when re-scored.
 
 **Not built yet**
