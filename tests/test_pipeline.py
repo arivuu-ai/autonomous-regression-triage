@@ -89,3 +89,44 @@ def test_harder_cases_resolve_with_a_perfect_model(tmp_path, sid, accepted_round
     assert v["problems"] == [] and v["triage_right"] and v["perfect_resolves"], v
     fx = json.loads((tmp_path / sid / "report" / "fixes.perfect.json").read_text())["results"]
     assert sorted(x["round"] for x in fx) == accepted_rounds
+
+
+def test_blocked_pair_resolves_when_one_model_call_fails(tmp_path):
+    """The design fix cannot pass until the testbench is fixed, and the testbench cluster gets no
+    answer the first time. Without a provisional base nothing is accepted and nothing is retried."""
+    sid = "rtl_and_tb_overlap"
+    env = dict(os.environ, BENCH_OUT=str(tmp_path), TB_MUTANTS="24")
+    r = subprocess.run([sys.executable, str(ROOT / "bench" / "bench.py"), "build", "--hard", "--only", sid],
+                       env=env, capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+    build = tmp_path / sid
+    tri = json.loads((build / "report" / "triage.json").read_text())
+    tb = next(c["culprit"] for c in tri["clusters"] if c["category"] == "testbench")
+    script = json.loads((build / "report" / "perfect.json").read_text())
+    script[tb] = dict(conversations=[[], script[tb]])
+    (build / "blocked.json").write_text(json.dumps(script))
+    r = stage(build, "fix.py", "--tiers", f"replay:{build / 'blocked.json'}", "--tag", "blocked", TRIAGE_SEEDS="10", check=False)
+    fx = json.loads((build / "report" / "fixes.blocked.json").read_text())["results"]
+    assert r.returncode == 0 and all(x["accepted"] and x["round"] == 1 for x in fx), r.stdout[-2000:]
+    rtl = next(x for x in fx if x["category"] == "RTL")
+    assert rtl["attempts"][-1]["joint"] and next(x for x in fx if x["category"] == "testbench")["after"] == 1
+    assert "0 of 250 jobs fail" in (build / "report" / "fixes.blocked.md").read_text()
+
+
+def test_weakened_testbench_fix_is_rejected(tmp_path):
+    """Switching off the checks that fail makes the failing jobs pass and changes nothing else,
+    so the gate alone accepts it. Planted design bugs show the checker got weaker."""
+    sid = "tb_w1c_model"
+    env = dict(os.environ, BENCH_OUT=str(tmp_path))
+    r = subprocess.run([sys.executable, str(ROOT / "bench" / "bench.py"), "build", "--only", sid], env=env, capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+    build = tmp_path / sid
+    off = [("    end else if (rd_q && ((csr_rdata ^ exp_rd) & exp_mask) !== 16'd0) begin\n", "    end else if (1'b0) begin\n"),
+           ("    if (irq !== (m_ctrl[2] && |(m_stat & m_mask))) begin\n", "    if (1'b0) begin\n")]
+    (build / "weak.json").write_text(json.dumps([dict(root_cause="x", why_these_tests_fail="x", confidence="high", review_notes="",
+                                                      edits=[dict(file="tb/tb.v", old_text=o, new_text=n) for o, n in off])]))
+    stage(build, "fix.py", "--tiers", f"replay:{build / 'weak.json'}", "--tag", "weak", TRIAGE_SEEDS="10", check=False)
+    x = json.loads((build / "report" / "fixes.weak.json").read_text())["results"][0]
+    assert not x["accepted"] and "no longer catches" in x["attempts"][0]["rejected_because"]
+    stage(build, "fix.py", "--tiers", f"replay:{build / 'weak.json'}", "--tag", "weak", TRIAGE_SEEDS="10", TB_MUTANTS="0", check=False)
+    assert json.loads((build / "report" / "fixes.weak.json").read_text())["results"][0]["accepted"]     # the gate alone is fooled

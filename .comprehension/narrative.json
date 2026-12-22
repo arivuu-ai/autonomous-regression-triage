@@ -1,5 +1,5 @@
 {
-  "summary": "A prototype that takes a failed nightly RTL regression, sorts the failures by the commit that caused them, and asks a language model for a fix that is kept only if a full rerun of the nightly agrees. It runs end to end on two synthetic Verilog designs with seeded bugs, using local models through Ollama or Claude through the API, and has a benchmark of 26 single bugs and 8 harder nights that scores each model's fixes a second time on checks the acceptance rerun never saw.",
+  "summary": "A prototype that takes a failed nightly RTL regression, sorts the failures by the commit that caused them, and asks a language model for a fix that is kept only if a full rerun of the nightly agrees. It runs end to end on two synthetic Verilog designs with seeded bugs, using local models through Ollama or Claude through the API, chosen by a router, and has a benchmark of 26 single bugs and 8 harder nights that scores each model's fixes a second time on checks the acceptance rerun never saw.",
   "components": {
     "bench": {
       "purpose": "Builds one history per benchmark case, runs one model over them, with or without triage evidence, and re-checks accepted fixes on held-out seeds.",
@@ -10,8 +10,8 @@
       "hash": "030c61ed53ee"
     },
     "fix": {
-      "purpose": "Asks each model tier for a fix per cluster, gates it by simulation in rounds, and can give a local model that ran out of room one turn to answer.",
-      "hash": "60cc17f32bfa"
+      "purpose": "Asks the routed model tiers for a fix per cluster and keeps it only if the gate and four further checks pass; clusters are fixed in rounds, as a set when they block each other.",
+      "hash": "ab66ec35d831"
     },
     "history": {
       "purpose": "Turns a clean design plus a list of patches into a git history, and records which commit holds which bug.",
@@ -27,7 +27,7 @@
     },
     "sim": {
       "purpose": "Checks out a commit, compiles it once with Icarus Verilog, and runs tests and seeds; a hang or a commit that does not compile counts as a failed job.",
-      "hash": "2320a40872c9"
+      "hash": "1595962abc70"
     },
     "trace": {
       "purpose": "Renders one HTML page showing what was observed, which reruns were made, what the model proposed and what the gate decided.",
@@ -43,7 +43,11 @@
     },
     "build_explainer": {
       "purpose": "Generates the 20-page PDF explainer of the problem, the pipeline and the benchmark results with ReportLab.",
-      "hash": "b5201d458235"
+      "hash": "ad3ba726ec13"
+    },
+    "router": {
+      "purpose": "Drops a model tier for a cluster before it is tried, when the frontier is off, the prompt will not fit, or the tier's track record on similar clusters is poor.",
+      "hash": "ac30940098ad"
     }
   },
   "flow": [
@@ -52,7 +56,7 @@
     "triage retries jobs that died from a farm problem, reruns the other failures to find flaky tests, then bisects each real failure and groups failures by first-bad commit.",
     "For each group, triage reruns the shortest failing job on the culprit and on its parent with waveforms on, and ranks the culprit's changed hunks by how early the signals they touch diverge.",
     "fix sends that evidence and the current source to the first model tier, applies the returned edits to a copy of the source, and reruns the whole nightly: the fix is accepted only if every failure in the group passes and no other job changes result, flaky tests aside.",
-    "A rejected fix goes back to the same model with the simulator output, up to three attempts, then to the next tier; clusters still unfixed are retried on top of the accepted fixes, and bench re-checks the results on 250 held-out jobs."
+    "A rejected fix goes back to the same model with the simulator output, up to three attempts, then to the next tier the router allows; clusters still unfixed are retried on top of the accepted fixes, as a set if they block each other, and bench re-checks the results on 250 held-out jobs."
   ],
   "works": [
     "Triage on the four-bug demo design: it finds 146 real failures, groups them into 4 commits, ranks the buggy hunk first for the three RTL bugs and reports the testbench bug as a checker change; an automated test now checks this on every run.",
@@ -62,17 +66,23 @@
     "Benchmark run with qwen3.5:9b on CPU: 16 of 26 bugs fixed with a 6144-token output budget and 17 of 26 with the 8192 tokens Qwen 4 first had, all sound on the second check; 7 of the 9 remaining failures still ran out of output.",
     "The retry path, with a scripted stand-in for a model: an automated test has every demo cluster rejected once and then accepted on the second proposal.",
     "Streaming with idle and total timeouts for local models: timeouts fired during the benchmark run and the run carried on to the next bug.",
-    "Recovery from a rejection by a live model, once: on top_tidy_signed the 9B model's first edit did not match the source, it was told so, and its second attempt was accepted and sound.",
     "Rerun of the 9B model's 9 unfixed bugs with a 32768-token context (CPU, same server): none fixed; 4 still hit the length limit, 1 had three attempts rejected, 4 timed out at 3600 s, so its failures are not a context-window artefact.",
     "Harder cases: with a scripted perfect model all 8 resolve end to end, and the 3 flaky ones did so in 25 of 25 consecutive builds.",
     "Harder cases with qwen4:35b-a3b on CPU: 7 of 8 resolved, one of which needs no model call; rtl_and_tb_overlap stopped at the length limit, also with the limit doubled, and resolves in a rerun with the finish turn.",
+    "Single run of the 26 bugs with qwen4:35b-a3b, triage evidence, a 32768-token context and the finish turn on (2026-12-22, checks behind the gate active): 26 of 26 on the first attempt, finish turn used once; all 5 testbench fixes passed the testbench guard.",
     "Blind mode with qwen4:35b-a3b: 11 of 26 fixed at 8192 output tokens, 13 after rerunning failures at 16384, and 22 after rerunning the rest with a finish turn (LOCAL_FINISH) that asks for the answer from the saved reasoning; 26 of 26 with triage evidence. Of the 4 still unfixed, 3 were wrong fixes the gate rejected.",
-    "Independent review on 2026-12-21: about fifteen defects found and fixed, among them a benchmark check that passed a hollow testbench fix, an edit-path loophole, and crashes on hung simulations and non-compiling commits; every saved testbench fix stayed sound when re-scored."
+    "Independent review on 2026-12-21: about fifteen defects found and fixed, among them a benchmark check that passed a hollow testbench fix, an edit-path loophole, and crashes on hung simulations and non-compiling commits; every saved testbench fix stayed sound when re-scored.",
+    "Benchmark run with claude-opus-5-5 on 2026-12-22: 26 of 26 with triage evidence and 26 of 26 blind, all first attempts and all sound, in about 4 minutes of model time for each run.",
+    "Harder cases with claude-opus-5-5: 7 of 8 before the checks behind the gate were added (two fixes accepted in one round did not apply together) and 8 of 8 with them; replaying the earlier proposals shows the together-check taking back the second acceptance.",
+    "Checks behind the gate, added 2026-12-22 and covered by tests: a testbench fix must still catch planted design bugs (rejects 4 of 4 hand-written fixes that switch off the failing check and that the gate alone accepts; passes all 5 reference testbench fixes), a flaky test's failure rate must not rise, fixes accepted in one round are gated together, and clusters that block each other are accepted as a set from a provisional base.",
+    "Router: frontier-off switch, context-fit check and a track-record rule learned from saved benchmark results; a leave-one-out replay of the 26 bugs shows the track-record rule saving nothing on this benchmark (same 26 fixed, same model time as plain escalation).",
+    "Recovery after a simulation rejection by live models: Qwen 4 in blind runs and Claude on the harder cases have had fixes accepted on a second or third attempt after the gate's feedback."
   ],
   "not_yet": [
-    "The automated tests (33, about 20 seconds) cover triage and the fix loop on the demo, two harder cases and the gate's rules, all with a scripted model. The benchmark scoring, the trace page and the live model clients have no tests.",
-    "No Claude results on the benchmark: every API request on 2026-12-11 was refused for lack of credit.",
-    "No live model has recovered from a simulation rejection: the 9B model had fixes rejected by simulation on three bugs and never produced an accepted one in the same conversation. The one recovery so far followed an edit that did not apply.",
+    "The automated tests (42, about 4 minutes) cover triage, the fix loop, the router and the checks behind the gate with a scripted model. The benchmark scoring, the trace page and the live model clients have no tests.",
+    "The benchmark does not separate the frontier model from the larger local one: both fix all 26 and resolve all 8, so it cannot yet say what needs the frontier model.",
+    "The router's track-record rule has too little history to act on: with 26 bugs it never has grounds to skip a tier.",
+    "The provisional base has resolved blocked bugs only with scripted model replies. With live Qwen 4 on rtl_and_tb_overlap it engaged but the model ran out of output on the provisional turn; the case resolves through the finish turn and ordinary rounds instead.",
     "Only synthetic designs, the Icarus simulator, and farm failures that the regression script injects itself. Nothing has run on a real design, a commercial simulator or a real compute farm.",
     "The trace page reads only the untagged fix results of the demo and its gate self-test is written for the demo's MAC bug; it does not cover benchmark runs.",
     "Local models run on CPU only for the results here: the new model server needs a newer NVIDIA driver. The earlier graphics card crashes stopped after the card was reseated."
@@ -80,12 +90,13 @@
   "risks": [
     "Assumes a flaky test shows itself within three reruns; if it flips more rarely, bisection can land on the wrong commit. A fix that breaks a flaky test is caught only if the job then fails 16 more runs in a row.",
     "Assumes a removed change no longer reverse-applies at the newest commit; if a bug is masked or reintroduced in a way that check misses, bisection reports the wrong commit.",
-    "Assumes the text 'TEST PASSED' in a log means the test passed; for a testbench cluster the model may edit the testbench, and outside the benchmark nothing checks that a repaired checker still catches real bugs.",
-    "Assumes a commit that touches both rtl/ and tb/ may be fixed on either side; for such a commit nothing stops the model weakening the checker, apart from the rule that unrelated failures keep failing.",
     "Assumes 120 seconds is enough for any simulation; a longer one is killed and counted as a failed job, which on a real design would turn slow tests into false failures.",
     "Assumes the 18 known RTL bugs planted under a repaired testbench reach the checker it changed; a fix is refused as sound only if none of them fails the repaired tests, so a checker weakened in a way none of them exercises would still pass.",
     "Assumes outage errors keep their current wording; the benchmark decides whether to save a failure by matching phrases in the error text, so a reworded error would record an outage as a model failure.",
     "Assumes the build directory is set in the environment before any module is imported; the job list and paths are fixed at import time.",
-    "Assumes fixes accepted in the same round work together; each is gated alone, and a pair that only fails in combination shows up only as a count of failing jobs in the report."
+    "Assumes the text 'TEST PASSED' in a log means the test passed, and that the simple bugs planted by the testbench guard (one operator or constant changed) reach any checker a fix could loosen; a checker weakened in a way none of them exercises would still pass.",
+    "Assumes later commits did not legitimately change what a test detects; if one did, the testbench guard's comparison with the culprit's parent commit could reject a right fix.",
+    "Assumes a flaky test that a fix makes worse gets clearly worse; with 60 runs a side only a large rise in its failure rate is detected.",
+    "Assumes that when bugs block each other at least one rejected fix left every job outside its cluster alone; otherwise there is no provisional base and nothing is accepted."
   ]
 }

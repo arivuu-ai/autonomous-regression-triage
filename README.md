@@ -13,10 +13,11 @@ Needs `python3`, `git`, and `iverilog`/`vvp` on PATH or in `.tools/bin`
 (`ant auth login`, or set `ANTHROPIC_API_KEY`); it sends the design source to
 the API.
 
-    python3 -m pytest tests    # 33 tests, about 20 seconds, no model needed
+    python3 -m pytest tests    # 42 tests, about 4 minutes, no model needed
 
-The tests run the demo end to end with a scripted model, build two of the harder benchmark
-cases, and check the gate's rules, bisection and the waveform comparison directly.
+The tests run the demo end to end with a scripted model, build four benchmark cases (two bugs
+on the same jobs, a blocked pair, a flaky test, a weakened testbench fix), and check the gate's
+rules, the router, bisection and the waveform comparison directly.
 
 ## What it does
 
@@ -31,12 +32,30 @@ A stage 3 fix is accepted only if every failure in its cluster passes and no
 other job changes result. A rejected fix goes back to the model with the
 compile error or failing jobs, up to three attempts. Edits are confined to
 `rtl/` for RTL clusters and `tb/` for testbench clusters, so an RTL bug cannot
-be fixed by weakening a checker. Accepted fixes are candidates for review, not
+be fixed by weakening a checker. Three more checks sit behind that gate
+(see "Checks behind the gate"). Accepted fixes are candidates for review, not
 merges.
 
 Stages 0-2 run experiments (reruns, bisects, wave diffs) instead of reading
 logs. The report includes a table showing why log signatures are not enough:
 one signature, `acc mismatch`, covers three different root causes.
+
+## Checks behind the gate
+
+The gate's rule (the cluster's jobs pass, nothing else changes) can be satisfied by fixes that
+should not be accepted. Four more checks in `fix.py` cover the cases an audit found (2026-12-22):
+
+| Check | What it stops | How |
+|---|---|---|
+| Testbench guard | A testbench "fix" that makes the failing jobs pass by checking less | Up to 96 small bugs are planted in the design, one at a time (`==` to `!=`, `+` to `-`, a constant flipped). A job that caught one before must still catch it: passing jobs outside the cluster are compared with the testbench as it was, the cluster's own jobs with the culprit's parent commit, where they last passed. `TB_MUTANTS=0` switches it off. |
+| Flaky rate | A fix that makes an unrelated flaky test fail more often without breaking it outright | Each flaky test outside the cluster is run 6 times per seed with and without the fix. The fix is rejected if a rise that large would happen by chance less than 1 time in 1,000 (Fisher's exact test). |
+| Same-round fixes together | Two fixes that each pass alone but not together | Fixes accepted in one round are gated as a set. If the set fails they are added one at a time, and one that fails on top of the others loses its acceptance and is retried in the next round. |
+| Provisional base | Two bugs on the same jobs where the fix that must land first never arrives (the model call failed), so nothing is accepted and nothing is retried | When a round accepts nothing, the best rejected fixes that changed nothing outside their own cluster go into a provisional base and the other clusters get a turn on it. Whatever passes is accepted only if the whole set passes the gate together on the real base. |
+
+Checked on the benchmark: the reference fixes of all 5 testbench bugs pass the guard, and 4
+hand-written fixes that switch off the failing check, all of which the gate alone accepts, are
+rejected (a fifth is rejected by the gate itself). The guard adds about 3 minutes to a testbench fix
+that passes the gate. All 8 harder cases still resolve with the perfect model.
 
 ## Layout
 
@@ -46,6 +65,7 @@ one signature, `acc mismatch`, covers three different root causes.
 - `triage/triage.py` stages 0-2; reads only logs, results and the git repo
 - `triage/score.py` checks the output against ground truth built a different way (single-bug builds, not history)
 - `triage/fix.py` stage 3; uses `claude-opus-5-5`, with server-side fallback if the model declines
+- `triage/router.py` decides which model tiers a cluster is sent to; learns a track record from benchmark results
 - `triage/trace.py` writes `build/report/trace.html`: one self-contained page per run showing, for each root cause, what was observed, which experiments ran, what the model proposed and which checks gated it, plus a gate self-test with hand-written wrong fixes
 - `triage/sim.py` repro: `python3 triage/sim.py <sha> <test> <seed> [dump.vcd]`
 
@@ -63,6 +83,45 @@ seconds of silence or `LOCAL_TIMEOUT` seconds in total, so a stuck server costs 
 `LOCAL_FINISH=<tokens>` (off by default) gives a local model that hits the output limit while still
 reasoning one more turn to answer from that reasoning, with reasoning switched off.
 `replay:<file>` is a scripted tier for testing the loop without a model.
+
+### Router (`triage/router.py`)
+
+Escalation is safe but slow when the cheap tier was never going to fix a cluster: it spends its
+three attempts first. The router can drop a tier for a cluster before it is tried, and the report
+says why:
+
+    python3 triage/router.py learn qwen3.5-9b=qwen3.5:9b qwen4=qwen4:35b-a3b claude=claude   # tags=model
+    python3 triage/router.py eval                                  # replay the benchmark with and without routing
+    python3 triage/fix.py --tiers qwen3.5:9b,qwen4:35b-a3b,claude --route bench/router_policy.json
+    python3 triage/fix.py --tiers qwen4:35b-a3b,claude --frontier-off     # never calls the API
+
+| Reason a tier is dropped | Rule |
+|---|---|
+| frontier off | `--frontier-off` was given and the tier is the Claude API |
+| will not fit | the prompt is larger than the local context window (`LOCAL_CTX`) |
+| track record | on 5 or more past clusters sharing a key, the tier produced a sound fix less than a third of the time |
+
+The keys are the culprit's category (RTL, testbench, mixed), whether it touched one file or several,
+and each file it touched. The track record is `bench/router_policy.json`, learned from saved
+benchmark results. A router only removes tiers: the last tier allowed is never dropped for its
+record, and whatever is tried still has to pass the gate.
+
+What it is worth today, measured by replaying the 26 bugs through the chain
+qwen3.5:9b -> qwen4:35b-a3b -> claude with a policy that never saw the bug being routed:
+
+| | Bugs fixed | Model time | Calls to qwen3.5:9b | to qwen4:35b-a3b | to Claude |
+|---|---|---|---|---|---|
+| Fixed chain (escalate on rejection) | 26 of 26 | 29,233 s | 26 | 9 | 0 |
+| Routed, track record needs 5 past clusters | 26 of 26 | 29,233 s | 26 | 9 | 0 |
+| Routed, track record needs 3 past clusters | 26 of 26 | 29,268 s | 23 | 12 | 0 |
+
+So on this benchmark the track record buys nothing yet. With 26 bugs no key has enough history to
+justify skipping the small model, and with a looser rule the router skipped it on three bugs it
+would have fixed and on none of the nine it could not. The nine do not share a feature triage can
+see (three touch the FIFO, three are testbench bugs, two more span two files, one is the skid rewrite). The router's value today
+is the frontier-off switch, the fit check, and a record of each decision; the track-record rule
+needs more bugs before it earns its place. The replay also answers the proposal's question for this
+benchmark: with triage evidence, no bug needed the frontier model.
 
 ## Fix benchmark (`bench/`)
 
@@ -102,20 +161,20 @@ Limits: the bugs were written by the same author as the checks, one bug per hist
 model is still handed the culprit commit. A pass rate here ranks models against each other on
 this design; it is not a pass rate on real RTL.
 
-### Results so far (local models, CPU only, 2026-12-14 and 12-15)
+### Results so far (local models on CPU, 2026-12-14 and 12-15; Claude API, 2026-12-22)
 
-| Class | Bugs | qwen3.5:9b | qwen4:35b-a3b |
-|---|---|---|---|
-| easy | 6 | 5 | 6 |
-| subtle | 4 | 3 | 4 |
-| noisy | 4 | 3 | 4 |
-| multifile | 3 | 1 | 3 |
-| trap | 4 | 3 | 4 |
-| tb | 5 | 2 | 5 |
-| all | 26 | 17 | 26 |
+| Class | Bugs | qwen3.5:9b | qwen4:35b-a3b | claude-opus-5-5 |
+|---|---|---|---|---|
+| easy | 6 | 5 | 6 | 6 |
+| subtle | 4 | 3 | 4 | 4 |
+| noisy | 4 | 3 | 4 | 4 |
+| multifile | 3 | 1 | 3 | 3 |
+| trap | 4 | 3 | 4 | 4 |
+| tb | 5 | 2 | 5 | 5 |
+| all | 26 | 17 | 26 | 26 |
 
-Counts are fixes that were accepted and sound; neither model had a fix accepted that was not
-sound. Each column combines two runs, kept under separate tags in `bench/build/report.md`:
+Counts are fixes that were accepted and sound; no model had a fix accepted that was not
+sound. Each local column combines two runs, kept under separate tags in `bench/build/report.md`:
 
 - qwen4:35b-a3b fixed 23 at `LOCAL_MAX_OUT=8192 LOCAL_CTX=16384`. The other 3 (two stopped
   at the length limit, one timed out) were fixed at `LOCAL_CTX=32768` with the output cap left
@@ -127,8 +186,22 @@ sound. Each column combines two runs, kept under separate tags in `bench/build/r
   length limit, 1 had three attempts rejected, and 4 gave no complete reply within 3600 s.
   Unlike Qwen 4, the 9B model's failures are not a context-window artefact.
 - One fix (qwen3.5:9b, `top_tidy_signed`) was accepted on a second attempt after an edit that
-  did not apply. No model has yet recovered after simulation rejected a fix.
-- No Claude column yet.
+  did not apply. With evidence no model has needed to recover after simulation rejected a fix;
+  in blind runs and on the harder cases both Qwen 4 and Claude have (accepted on a second or third
+  attempt after the gate's feedback).
+- A single Qwen 4 run of all 26 at `LOCAL_CTX=32768 LOCAL_MAX_OUT=8192 LOCAL_FINISH=4096` (tag
+  `qwen4-finish`, 2026-12-22, with the checks behind the gate switched on) also fixed all 26 on the
+  first attempt, with no length-limit failure and no timeout: 10,640 s of model time, 225,848
+  tokens in and 81,323 out. The finish turn was used once (`timer_reload_port`). All five testbench
+  fixes passed the testbench guard. So the two-run column above is not an artefact of rerunning
+  the failures: one setting does it. The run was interrupted by a machine crash after 21 bugs and
+  the other 5 were run after the restart; no bug was run twice.
+- claude-opus-5-5 fixed all 26 on the first attempt in 241 s of model time in total, against
+  16,564 s for Qwen 4 on this CPU (about 9 s a bug against 10 minutes). It used 295,343 tokens in
+  and 23,050 out; Qwen 4 used 211,210 in and 78,439 out, most of the output being reasoning.
+- So with triage evidence the local model matches the frontier model on fixes, and the frontier
+  model's advantage on this benchmark is speed. Both are at the ceiling, which means these 26 bugs
+  cannot show how far apart the two are on harder work.
 
 ### Harder cases (`--hard`)
 
@@ -173,10 +246,10 @@ and resolved in 25 of 25 consecutive builds. The changes:
 Costs and limits of these changes:
 - Triage now runs about 3 times as many simulations: 557 to 1,817 on `crc_no_reinit`, and 2.5 to 3 times on the ten cases checked. That is fine
   here, but at real simulation cost the reruns would need sampling.
-- A fix that makes an unrelated flaky test fail more often, without breaking it outright, would go
-  unnoticed by the gate.
-- Fixes accepted in the same round are each checked alone. The report gives the number of jobs
-  failing with all of them applied, but nothing rejects a pair that only fails together.
+- A fix that makes an unrelated flaky test fail more often is now compared by rate (see "Checks behind
+  the gate"). With 60 runs a side, a rise from one failure in three to two in three is caught; a
+  small rise is not.
+- Fixes accepted in the same round are now gated together before the round counts.
 - On 10 of the original 26 cases, rerun on copies, triage blames the same commits and ranks the same
   hunks as before. The 26 were not rebuilt in place, which would discard the saved model results.
 
@@ -191,21 +264,46 @@ Costs and limits of these changes:
   fix came from a finish turn and was accepted in round 1, and the RTL fix was then accepted in
   round 2. That took 5 attempts and 62 minutes of model time. So all 8 resolve with Qwen 4, the
   eighth only with the finish turn.
+- Rerun on the code with the checks behind the gate (2026-12-22): without the finish turn it still
+  does not resolve. The provisional base did engage: the partial RTL fix went into it and the
+  testbench cluster got a turn on top, but that call hit the output limit as well. With the finish
+  turn it resolves again the same way (testbench fix accepted in round 1 after passing the
+  testbench guard, RTL fix in round 2; 5 attempts, 67 minutes). So for this model on this case the
+  finish turn is what matters, and the provisional base has only been shown to work with scripted
+  model replies (`tests/test_pipeline.py`).
+
+**Claude on these cases** (claude-opus-5-5, 2026-12-22):
+- Before the checks behind the gate were added: 7 of 8. On `two_bugs_overlap` both clusters had a
+  fix accepted in round 1, each alone, and the two did not apply together: the timer fix had also
+  patched part of the other bug. This is the same-round gap happening for real.
+- With the checks: 8 of 8, in 18 attempts and about 9 minutes of model time. In this run the
+  conflict did not recur (the model's third attempt differed), so the 8 of 8 does not by itself show
+  the together-check working. Replaying the earlier run's proposals through the new code does: the
+  second fix loses its acceptance with "passes the gate alone, but not together with the fix
+  accepted in the same round for cluster 1", and the night is reported as 1 of 2 fixed with 3 jobs
+  still failing, in place of two accepted fixes that cannot be merged.
+- Claude also hit its 16,000-token output limit once on `rtl_and_tb_overlap` and once on
+  `masked_crc_by_skid`, each time on the cluster that cannot pass until the other bug is fixed.
 
 `python3 bench/bench.py run --blind ...` runs the original 26 with the model told only the failing
 tests, their errors, one failing log at HEAD and the source. It does not get the culprit commit, its
 diff, the ranked hunks or the waveforms, which measures how much stages 1-2 are worth to the model.
 
-| Qwen 4 (qwen4:35b-a3b, CPU) | With triage evidence | Blind |
+| | With triage evidence | Blind |
 |---|---|---|
+| **Claude (claude-opus-5-5)**: sound fixes | 26 of 26, all first attempt | 26 of 26, all first attempt |
+| Claude: output tokens on the 26 | 23,050 | 20,316 |
+| **Qwen 4 (qwen4:35b-a3b, CPU)** | | |
 | Sound fixes, 8,192-token output limit | 26 of 26 (3 of them on a rerun with the 32k context) | 11 of 26 |
 | Sound fixes, adding a rerun of the 15 failures at 16,384 tokens and a 40k context | not needed | 13 of 26 |
 | Sound fixes, adding a rerun of the remaining 13 with a finish turn (`LOCAL_FINISH=4096`) | not needed | 22 of 26 |
 | Proposals rejected by the gate | 0 | 0 before the finish turn, 15 with it |
 | Output tokens on the 13 bugs fixed both ways without a finish turn | 23,815 | 84,581 |
 
-The blind column is the best of three runs, so it flatters blind mode slightly: each rerun is also a
-fresh sample.
+Qwen 4's blind column is the best of three runs, so it flatters blind mode slightly: each rerun is
+also a fresh sample. Claude does not need the evidence on these bugs: blind, it fixed all 26 on the
+first attempt with about the same output. On this benchmark the triage evidence is what lets the
+local model keep up, not something the frontier model depends on.
 
 Without a finish turn, every blind failure stopped at the length limit without proposing a fix. Qwen 4
 reasons before it answers, and that reasoning counts against the output limit, so "stopped at the
@@ -232,7 +330,7 @@ unchanged. Rerunning the 13 blind failures with it (2026-12-21, CPU, 8.9 hours o
 So the earlier "26 against 13" overstated what the evidence is worth in fixes. Most of that gap was a
 model that would not stop deliberating, and a cheap second turn closes it to 26 against 22. What the
 evidence still buys on this benchmark: the last four bugs, far fewer wrong proposals for the gate to
-catch (0 against 15), and about 3.5 times less output. On the original 26 the finish turn has not been tried with the evidence, where it was not needed.
+catch (0 against 15), and about 3.5 times less output. With the evidence, a run of the original 26 with the finish turn switched on used it once and fixed all 26 (above).
 
 ## What this does not show
 
@@ -241,5 +339,7 @@ catch (0 against 15), and about 3.5 times less output. On the original 26 the fi
 - Localisation only chooses among lines the culprit commit changed. It does no driver tracing, so a bug exposed by a commit but living elsewhere would be missed.
 - Flaky failures are handled only for the kind in the benchmark (a test that flips at random); merge commits, failures already present at the last good nightly (reported as "pre-existing" but not analysed) and formal counterexamples are not handled.
 - Stage 3 passing simulation means the fix is consistent with these 260 jobs, nothing more. It says nothing about timing, area or untested behaviour, and the model sees the culprit diff, so on bugs this small a correct fix is not a hard test of it.
-- The testbench guard in the pipeline itself is weak: a testbench fix is only required to leave unrelated failures failing. A subtly loosened checker could pass; only the benchmark plants known bugs under the repaired checker.
+- The testbench guard plants only simple bugs (an operator or a constant changed on one line). A checker loosened in a way none of them exercises would still pass, and a right fix could be rejected if a later commit legitimately changed what a test detects; neither has been seen on the benchmark.
+- The provisional base handles bugs that block each other only when at least one rejected fix left every job outside its cluster alone. Three or more bugs blocking each other in a chain have not been tried.
+- Budget timeouts from runs before 2026-12-21 were not saved as results, so the saved token and time totals for those runs are slightly low. This cannot be repaired without rerunning them.
 - A simulation that runs over 120 seconds is killed and counted as a failure, and a commit that does not compile fails every job, so bisection blames it.

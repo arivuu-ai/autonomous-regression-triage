@@ -289,7 +289,7 @@ S += [Spacer(1, 50 * mm),
                 "has, and then walks through the approach one stage at a time, with the numbers from the runs "
                 "made so far and an honest list of what is still unproven.", B),
       Spacer(1, 60 * mm),
-      Paragraph("Status as of 21 December 2026. All results are from synthetic designs with deliberately planted bugs.", ss["small"]),
+      Paragraph("Status as of 22 December 2026. All results are from synthetic designs with deliberately planted bugs.", ss["small"]),
       NextPageTemplate("body"), PageBreak()]
 
 toc = TableOfContents()
@@ -320,8 +320,10 @@ S += [H1("1. The short version"),
           "On a harder benchmark of 26 planted bugs, a 35-billion-parameter open model running locally fixed all 26; a "
           "9-billion-parameter model fixed 17. Every fix the gate accepted also passed a second, stricter check it had "
           "never seen.",
-          "On 8 harder cases (overlapping bugs, a bug that comes back, flaky tests) the same local model resolved 7. Without "
-          "the triage evidence it fixed only 13 of the 26.",
+          "On 8 harder cases (overlapping bugs, a bug that comes back, flaky tests) the same local model resolved all 8, the last "
+          "only when given a second turn to answer. Without the triage evidence it fixed 22 of the 26.",
+          "The frontier model (Claude) fixed all 26 and resolved all 8 as well, about seventy times faster. On these bugs "
+          "the local model matches it on fixes; the benchmark is too easy to show how far apart they are.",
           "None of this has yet been run on a real chip design, a commercial simulator or a real compute farm. Section 9 "
           "lists what the results do not show."]),
       PageBreak()]
@@ -534,6 +536,15 @@ S += [H1("6. How each stage works"),
       P("If the gate rejects, the compile error or a sample of the failing jobs is sent back to the model, which gets "
         "three attempts in total. If all three are rejected, the cluster moves to the next, more capable model, which starts "
         "with a fresh conversation."),
+      P("Four further checks sit behind those rules, each added after an audit found a way round them:"),
+      bullets(["<b>A testbench fix must not check less.</b> Small bugs are planted in the design one at a time. Any test that "
+               "caught one before the fix must still catch it. Four hand-written fixes that simply switched off the failing "
+               "check passed the gate's two rules; all four are rejected by this one.",
+               "<b>A flaky test must not get worse.</b> A test that fails at random cannot be judged run by run, so its failure "
+               "rate is measured with and without the fix.",
+               "<b>Fixes accepted side by side are tested together.</b> Two fixes can each pass alone and still clash.",
+               "<b>Bugs that block each other are fixed as a set.</b> If fix A cannot pass until B is fixed and B has no fix "
+               "yet, A is applied provisionally, B is attempted on top, and the pair is kept only if it passes together."]),
       callout("Testing the gate itself", [
           "A gate that accepts wrong fixes is worse than none, so it was tested with four deliberately wrong fixes for the "
           "MAC bug, written by hand. All four were rejected, each for the right reason:",
@@ -562,6 +573,10 @@ S += [H1("7. Which model writes the fix"),
         "the work actually needs the frontier model?</b> If small local models can handle most clusters, with the gate "
         "guaranteeing that whatever they produce is checked, the expensive external model is needed only for the "
         "residue, and the flow keeps working if the external service is unavailable."),
+      P("A <b>router</b> can also drop a tier before it is tried: when frontier models are switched off, when the question "
+        "will not fit in a local model's context window, or when that model has rarely fixed bugs of this kind before. "
+        "Replayed on the 26 benchmark bugs, the last rule saved nothing: 26 bugs are too few to learn which ones the small "
+        "model will miss. The simple rule, try the cheapest and escalate on rejection, did as well."),
       P("A model's answer is measured in <b>tokens</b> (roughly, word pieces). Two limits matter later: the <b>context "
         "window</b> (how much text the model can hold at once, question and answer together) and the <b>output budget</b> "
         "(how many tokens it may write). The Qwen models used here 'think' before answering, and the thinking counts "
@@ -612,20 +627,23 @@ S += [H1("8. The evidence so far"),
       H2("8.4 Results"),
       Fig(240, fig_bench),
       P("Figure 7. Fixes accepted by the gate and confirmed sound, by bug class. Both models ran on a local computer.", "caption"),
-      table([["", "Qwen 4 35B-A3B", "qwen3.5 9B"],
-             ["Bugs fixed (of 26)", "26", "17"],
-             ["Fixes accepted but not sound", "0", "0"],
-             ["Fixed on the first attempt", "26 of 26", "16 of 17"],
-             ["Main failure mode", "none left after the context fix (8.5)", "ran out of room before finishing an answer"],
-             ["Model time for the first full run (CPU)", "about 5.8 hours", "about 5.3 hours"]],
-            [58 * mm, 56 * mm, 56 * mm]),
+      table([["", "Claude Opus 5.5 (frontier)", "Qwen 4 35B-A3B (local)", "qwen3.5 9B (local)"],
+             ["Bugs fixed (of 26)", "26", "26", "17"],
+             ["Fixes accepted but not sound", "0", "0", "0"],
+             ["Fixed on the first attempt", "26 of 26", "26 of 26", "16 of 17"],
+             ["Main failure mode", "none", "none left after the context fix (8.5)", "ran out of room before finishing an answer"],
+             ["Model time for a full run", "4 minutes (vendor's servers)", "about 5.8 hours (CPU)", "about 5.3 hours (CPU)"]],
+            [42 * mm, 40 * mm, 44 * mm, 44 * mm]),
       Spacer(1, 6),
       P("What the results say:"),
       bullets(["<b>The gate and the stricter check agreed every time.</b> No fix that the gate accepted turned out to be unsound. "
                "That is the property that makes it safe to let a cheaper model try first.",
                "<b>Size matters most on the hard classes.</b> On easy, subtle, noisy and trap bugs the two models are close. On "
                "multi-file bugs (1 vs 3) and testbench bugs (2 vs 5) the larger model is clearly better.",
-               "<b>The larger local model handled every class,</b> including the traps where simply undoing the culprit is wrong."]),
+               "<b>The larger local model handled every class,</b> including the traps where simply undoing the culprit is wrong.",
+               "<b>With the triage evidence, the local model matches the frontier model on fixes.</b> The frontier model's "
+               "advantage here is speed: about 9 seconds a bug against 10 minutes on this CPU. Both are at the ceiling, so "
+               "these 26 bugs cannot show how far apart the two are on harder work."]),
       CondPageBreak(70 * mm), H2("8.5 What was learned along the way"), bullets(["<b>The context window was the real limit.</b> Qwen 4 first fixed 23 of 26. The other three either stopped "
                "at the length limit or timed out. Raising only the context window, from 16k to 32k tokens, fixed all three on the "
                "first attempt. A misleading error message had pointed at the output budget instead; it has been corrected.",
@@ -657,10 +675,15 @@ S += [H1("8. The evidence so far"),
                "<b>Bugs that come back.</b> If the blamed change is no longer in the newest code, the search restarts from the "
                "commit that removed it.",
                "<b>Flaky tests.</b> Failures are rerun, and a flaky test counts as failing only after eight failures in a row. "
-               "The price is about three times as many simulations. A fix that breaks a flaky test outright is rejected, but one that "
-               "only made it fail more often would go unnoticed."]),
+               "The price is about three times as many simulations. A fix that breaks a flaky test outright is rejected, and so "
+               "is one that makes it fail clearly more often (6.5)."]),
       P("In the design-plus-testbench case Qwen 4 first found the design fix, which cannot pass alone, but ran out of output on "
-        "the testbench bug, even with double the output limit. A rerun with the finish turn of section 8.7 resolved it."),
+        "the testbench bug, even with double the output limit. A rerun with the finish turn of section 8.7 resolved it. "
+        "Rerun with the further checks of 6.5 in place, the result was the same: unresolved without the finish turn, resolved with it. "
+        "With the evidence and the finish turn switched on, one run of the 26 bugs fixed all 26 at the first attempt."),
+      P("Claude resolved 7 of the 8 at first. In the eighth, two fixes were accepted side by side that could not be applied "
+        "together, which is what the 'tested together' check of section 6.5 was then added to catch. With the checks in place "
+        "Claude resolved all 8."),
       CondPageBreak(80 * mm), H2("8.7 What the triage evidence is worth"),
       P("In a <b>blind</b> run the model is told only which tests failed, their errors, one log and the source. It does not get the "
         "guilty commit, its changes, the ranked lines or the waveforms."),
@@ -693,10 +716,14 @@ S += [H1("9. What this does not show yet"),
               "checks. Real designs are orders of magnitude larger, and real bugs were not designed to be findable."],
              ["The model is handed the culprit", "Stage 3 starts with the exact commit and ranked lines. That is the point of the "
               "pipeline, but it also makes the fix step easier than open-ended debugging: without it Qwen 4 fixed 22 of 26, and only with a second turn that forces an answer (8.7)."],
-             ["No frontier comparison yet", "The Claude column of the benchmark has not been run (no API credit), so the question "
-              "'how much needs the frontier model?' is answered only for this benchmark's local results."],
-             ["Recovery from a rejection is unproven", "The retry loop has been exercised with scripted answers and once by a live "
-              "model after an edit that did not apply. No model has yet fixed a bug after simulation rejected its first fix."],
+             ["The benchmark does not separate the models", "Claude and the larger local model both fix all 26 bugs and resolve "
+              "all 8 harder cases, and Claude does so even without the triage evidence. 'How much needs the frontier model?' "
+              "is answered 'nothing' here only because the bugs are easy for it."],
+             ["Recovery from a rejection is rare so far", "Both models have fixed bugs after simulation rejected an earlier "
+              "attempt, but only in the harder settings (blind runs, overlapping bugs). With evidence, every fix on the 26 "
+              "was a first attempt, so the retry loop is lightly exercised."],
+             ["The testbench check uses simple planted bugs", "One operator or constant changed on one line. A checker loosened "
+              "in a way none of them exercises would still pass."],
              ["Mostly simple histories", "Masking and reappearing bugs are covered by only a handful of cases (8.6). Merge commits and "
               "nights with many bugs at once are not covered."],
              ["Only one kind of flaky test", "The handling in 8.6 was tested on one test that fails at random on about a quarter of its runs. "
@@ -707,7 +734,7 @@ S += [H1("9. What this does not show yet"),
               "at it. One trap bug is built this way: a deeper FIFO exposes an old pointer-width bug elsewhere. The larger model fixed it; the smaller did not."],
              ["Passing simulation is not sign-off", "An accepted fix is consistent with the jobs that were run. It says nothing "
               "about timing, area, power or behaviour the tests do not exercise. A human review remains essential."],
-             ["Thin automated tests", "33 automated tests cover triage, the fix loop and the gate's rules with a scripted model. "
+             ["Thin automated tests", "42 automated tests cover triage, the fix loop, the router and the gate's rules with a scripted model. "
               "The benchmark's scoring and the live model clients are still checked only by hand."],
              ["Open-source simulator, fake farm", "Icarus Verilog instead of a commercial simulator; farm failures are injected by "
               "a script, not observed on a real cluster."]],
@@ -717,11 +744,12 @@ S += [H1("9. What this does not show yet"),
 # ---------------- 10
 S += [H1("10. What comes next"),
       table([["Step", "What it would establish"],
-             ["Run the Claude column of the benchmark", "Whether the frontier model fixes what the local models miss, and how "
-              "the cost compares: the core of the 'what needs a frontier model' question."],
+             ["Harder benchmark bugs", "Bugs that the frontier model fixes and the local model does not, or that neither fixes: "
+              "without them the benchmark cannot say what the frontier model is needed for."],
              ["Upgrade the GPU driver and rerun on the graphics card", "Full benchmark runs in under an hour instead of five, "
               "so more models and settings can be compared."],
-             ["Build the model router", "Choosing a model per failure. Today the tiers are tried in a fixed order, escalating on rejection."],
+             ["Give the router more history", "The router exists, but its track-record rule needs far more than 26 bugs before "
+              "it can skip a model safely."],
              ["A pilot on a real design", "A slice of a real block with its own testbench and history, run against a commercial "
               "simulator: the first measurement that means something outside this project."],
              ["Head-to-head on held-out tasks", "Compare the tiered pipeline, with frontier models switched off, against the "
@@ -774,7 +802,8 @@ S += [H1("Appendix A. Glossary"), table([["Term", "Meaning"]] + [[f"<b>{a}</b>",
              [code("triage/history.py"), "Builds the demonstration's version history with the four planted bugs."],
              [code("triage/regress.py"), "Runs the nightly and injects farm failures."],
              [code("triage/triage.py"), "Stages 0-2."],
-             [code("triage/fix.py"), "Stage 3 and the gate; model tiers."],
+             [code("triage/fix.py"), "Stage 3, the gate and the checks behind it; model tiers."],
+             [code("triage/router.py"), "Decides which model tiers a cluster is sent to."],
              [code("triage/score.py"), "Checks the triage output against the truth for the demonstration."],
              [code("triage/trace.py"), "Writes a single HTML page tracing one run, including the gate self-test."],
              [code("bench/design/"), "Benchmark design and its 25-test testbench."],
@@ -788,7 +817,7 @@ S += [H1("Appendix A. Glossary"), table([["Term", "Meaning"]] + [[f"<b>{a}</b>",
       P(code("./run_demo.sh --fix") + "  demonstration, stages 0-3", "small"),
       P(code("python3 triage/fix.py --tiers qwen4:35b-a3b,claude") + "  local model first, frontier only on rejection", "small"),
       P(code("python3 bench/bench.py run --tier qwen4:35b-a3b") + "  one model against all 26 benchmark bugs", "small"),
-      P(code("python3 -m pytest tests") + "  the automated tests, about 20 seconds", "small"),
+      P(code("python3 -m pytest tests") + "  the automated tests, about 4 minutes", "small"),
       P(code("python3 bench/bench.py report") + "  writes bench/build/report.md", "small")]
 
 doc = Doc(OUT)

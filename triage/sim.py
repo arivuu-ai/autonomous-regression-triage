@@ -51,7 +51,7 @@ def snapshot(sha):
 BROKEN = "does not compile\n"
 
 
-def run_vvp(vvp_file, test, seed, dump=None):
+def run_vvp(vvp_file, test, seed, dump=None, timeout=None):
     global sims_run
     if Path(vvp_file).stat().st_size == len(BROKEN):
         return "FATAL: this commit does not compile\n"
@@ -61,20 +61,20 @@ def run_vvp(vvp_file, test, seed, dump=None):
     with _lock:
         sims_run = next(_count)
     try:
-        return subprocess.run(cmd, capture_output=True, text=True, timeout=SIM_TIMEOUT).stdout
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout or SIM_TIMEOUT).stdout
     except subprocess.TimeoutExpired as e:      # a hang is a failure of that job, not of the stage
         out = e.stdout.decode(errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
-        return out + f"FATAL: simulation did not finish within {SIM_TIMEOUT} s (killed)\n"
+        return out + f"FATAL: simulation did not finish within {timeout or SIM_TIMEOUT} s (killed)\n"
 
 
-def run_jobs(vvp_file, jobs, flaky=(), tries=8):
+def run_jobs(vvp_file, jobs, flaky=(), tries=8, timeout=None):
     """{(test, seed): log} for every job. A job of a test known to be flaky counts as
     failing only if it fails `tries` times in a row; the first passing log is kept."""
     from concurrent.futures import ThreadPoolExecutor
 
     def one(ts):
         for _ in range(tries if ts[0] in flaky else 1):
-            log = run_vvp(vvp_file, *ts)
+            log = run_vvp(vvp_file, *ts, timeout=timeout)
             if passed(log):
                 break
         return log

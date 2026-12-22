@@ -1,0 +1,818 @@
+{
+ "min_n": 5,
+ "min_rate": 0.3333333333333333,
+ "learned_from": {
+  "qwen3.5:9b": [
+   "qwen3.5-9b",
+   "qwen3.5-9b-8k",
+   "qwen3.5-9b-ctx32k"
+  ],
+  "qwen4:35b-a3b": [
+   "qwen4",
+   "qwen4-ctx32k"
+  ],
+  "claude": [
+   "claude"
+  ]
+ },
+ "results": {
+  "qwen3.5:9b": [
+   {
+    "id": "mac_neg_sat",
+    "keys": [
+     "category:RTL",
+     "files:one",
+     "file:rtl/mac.v"
+    ],
+    "sound": true,
+    "seconds": 357
+   },
+   {
+    "id": "crc_no_reinit",
+    "keys": [
+     "category:RTL",
+     "files:one",
+     "file:rtl/pktcrc.v"
+    ],
+    "sound": true,
+    "seconds": 238
+   },
+   {
+    "id": "arb_pointer_stuck",
+    "keys": [
+     "category:RTL",
+     "files:one",
+     "file:rtl/arb.v"
+    ],
+    "sound": true,
+    "seconds": 261
+   },
+   {
+    "id": "timer_early_expire",
+    "keys": [
+     "category:RTL",
+     "files:one",
+     "file:rtl/timer.v"
+    ],
+    "sound": true,
+    "seconds": 214
+   },
+   {
+    "id": "fifo_full_lag",
+    "keys": [
+     "category:RTL",
+     "files:one",
+     "file:rtl/fifo.v"
+    ],
+    "sound": false,
+    "seconds": 2723
+   },
+   {
+    "id": "top_stall_dropped",
+    "keys": [
+     "category:RTL",
+     "files:one",
+     "file:rtl/top.v"
+    ],
+    "sound": true,
+    "seconds": 857
+   },
+   {
+    "id": "csr_w1c_priority",
+    "keys": [
+     "category:RTL",
+     "files:one",
+     "file:rtl/csr.v"
+    ],
+    "sound": true,
+    "seconds": 1351
+   },
+   {
+    "id": "csr_count_clear_race",
+    "keys": [
+     "category:RTL",
+     "files:one",
+     "file:rtl/csr.v"
+    ],
+    "sound": true,
+    "seconds": 840
+   },
+   {
+    "id": "mac_sat_not_sticky",
+    "keys": [
+     "category:RTL",
+     "files:one",
+     "file:rtl/mac.v"
+    ],
+    "sound": true,
+    "seconds": 351
+   },
+   {
+    "id": "fifo_depth_param",
+    "keys": [
+     "category:RTL",
+     "files:one",
+     "file:rtl/top.v"
+    ],
+    "sound": false,
+    "seconds": 1773
+   },
+   {
+    "id": "csr_addr_refactor",
+    "keys": [
+     "category:RTL",
+     "files:one",
+     "file:rtl/csr.v"
+    ],
+    "sound": true,
+    "seconds": 185
+   },
+   {
+    "id": "top_tidy_signed",
+    "keys": [
+     "category:RTL",
+     "files:one",
+     "file:rtl/top.v"
+    ],
+    "sound": true,
+    "seconds": 981
+   },
+   {
+    "id": "skid_fsm_rewrite",
+    "keys": [
+     "category:RTL",
+     "files:one",
+     "file:rtl/skid.v"
+    ],
+    "sound": false,
+    "seconds": 1818
+   },
+   {
+    "id": "mac_state_refactor",
+    "keys": [
+     "category:RTL",
+     "files:one",
+     "file:rtl/mac.v"
+    ],
+    "sound": true,
+    "seconds": 358
+   },
+   {
+    "id": "timer_reload_port",
+    "keys": [
+     "category:RTL",
+     "files:several",
+     "file:rtl/timer.v",
+     "file:rtl/top.v"
+    ],
+    "sound": false,
+    "seconds": 1756
+   },
+   {
+    "id": "event_bundle",
+    "keys": [
+     "category:RTL",
+     "files:several",
+     "file:rtl/csr.v",
+     "file:rtl/top.v"
+    ],
+    "sound": false,
+    "seconds": 1101
+   },
+   {
+    "id": "stall_moved",
+    "keys": [
+     "category:RTL",
+     "files:several",
+     "file:rtl/mac.v",
+     "file:rtl/top.v"
+    ],
+    "sound": true,
+    "seconds": 275
+   },
+   {
+    "id": "readmux_fix_broke_timer",
+    "keys": [
+     "category:RTL",
+     "files:one",
+     "file:rtl/csr.v"
+    ],
+    "sound": true,
+    "seconds": 220
+   },
+   {
+    "id": "wrap_fix_broke_sat",
+    "keys": [
+     "category:RTL",
+     "files:one",
+     "file:rtl/mac.v"
+    ],
+    "sound": true,
+    "seconds": 971
+   },
+   {
+    "id": "crc_init_param",
+    "keys": [
+     "category:RTL",
+     "files:one",
+     "file:rtl/pktcrc.v"
+    ],
+    "sound": true,
+    "seconds": 205
+   },
+   {
+    "id": "deep_fifo_latent_ptr",
+    "keys": [
+     "category:RTL",
+     "files:several",
+     "file:rtl/timer.v",
+     "file:rtl/top.v"
+    ],
+    "sound": false,
+    "seconds": 1059
+   },
+   {
+    "id": "tb_sat_model",
+    "keys": [
+     "category:testbench",
+     "files:one",
+     "file:tb/tb.v"
+    ],
+    "sound": false,
+    "seconds": 397
+   },
+   {
+    "id": "tb_crc_bit_order",
+    "keys": [
+     "category:testbench",
+     "files:one",
+     "file:tb/tb.v"
+    ],
+    "sound": false,
+    "seconds": 1072
+   },
+   {
+    "id": "tb_w1c_model",
+    "keys": [
+     "category:testbench",
+     "files:one",
+     "file:tb/tb.v"
+    ],
+    "sound": true,
+    "seconds": 758
+   },
+   {
+    "id": "tb_prot_overstrict",
+    "keys": [
+     "category:testbench",
+     "files:one",
+     "file:tb/tb.v"
+    ],
+    "sound": true,
+    "seconds": 941
+   },
+   {
+    "id": "tb_timer_period",
+    "keys": [
+     "category:testbench",
+     "files:one",
+     "file:tb/tb.v"
+    ],
+    "sound": false,
+    "seconds": 463
+   }
+  ],
+  "qwen4:35b-a3b": [
+   {
+    "id": "mac_neg_sat",
+    "keys": [
+     "category:RTL",
+     "files:one",
+     "file:rtl/mac.v"
+    ],
+    "sound": true,
+    "seconds": 561
+   },
+   {
+    "id": "crc_no_reinit",
+    "keys": [
+     "category:RTL",
+     "files:one",
+     "file:rtl/pktcrc.v"
+    ],
+    "sound": true,
+    "seconds": 839
+   },
+   {
+    "id": "arb_pointer_stuck",
+    "keys": [
+     "category:RTL",
+     "files:one",
+     "file:rtl/arb.v"
+    ],
+    "sound": true,
+    "seconds": 890
+   },
+   {
+    "id": "timer_early_expire",
+    "keys": [
+     "category:RTL",
+     "files:one",
+     "file:rtl/timer.v"
+    ],
+    "sound": true,
+    "seconds": 891
+   },
+   {
+    "id": "fifo_full_lag",
+    "keys": [
+     "category:RTL",
+     "files:one",
+     "file:rtl/fifo.v"
+    ],
+    "sound": true,
+    "seconds": 1093
+   },
+   {
+    "id": "top_stall_dropped",
+    "keys": [
+     "category:RTL",
+     "files:one",
+     "file:rtl/top.v"
+    ],
+    "sound": true,
+    "seconds": 903
+   },
+   {
+    "id": "csr_w1c_priority",
+    "keys": [
+     "category:RTL",
+     "files:one",
+     "file:rtl/csr.v"
+    ],
+    "sound": true,
+    "seconds": 560
+   },
+   {
+    "id": "csr_count_clear_race",
+    "keys": [
+     "category:RTL",
+     "files:one",
+     "file:rtl/csr.v"
+    ],
+    "sound": true,
+    "seconds": 199
+   },
+   {
+    "id": "mac_sat_not_sticky",
+    "keys": [
+     "category:RTL",
+     "files:one",
+     "file:rtl/mac.v"
+    ],
+    "sound": true,
+    "seconds": 234
+   },
+   {
+    "id": "fifo_depth_param",
+    "keys": [
+     "category:RTL",
+     "files:one",
+     "file:rtl/top.v"
+    ],
+    "sound": true,
+    "seconds": 550
+   },
+   {
+    "id": "csr_addr_refactor",
+    "keys": [
+     "category:RTL",
+     "files:one",
+     "file:rtl/csr.v"
+    ],
+    "sound": true,
+    "seconds": 155
+   },
+   {
+    "id": "top_tidy_signed",
+    "keys": [
+     "category:RTL",
+     "files:one",
+     "file:rtl/top.v"
+    ],
+    "sound": true,
+    "seconds": 290
+   },
+   {
+    "id": "skid_fsm_rewrite",
+    "keys": [
+     "category:RTL",
+     "files:one",
+     "file:rtl/skid.v"
+    ],
+    "sound": true,
+    "seconds": 511
+   },
+   {
+    "id": "mac_state_refactor",
+    "keys": [
+     "category:RTL",
+     "files:one",
+     "file:rtl/mac.v"
+    ],
+    "sound": true,
+    "seconds": 203
+   },
+   {
+    "id": "timer_reload_port",
+    "keys": [
+     "category:RTL",
+     "files:several",
+     "file:rtl/timer.v",
+     "file:rtl/top.v"
+    ],
+    "sound": true,
+    "seconds": 624
+   },
+   {
+    "id": "event_bundle",
+    "keys": [
+     "category:RTL",
+     "files:several",
+     "file:rtl/csr.v",
+     "file:rtl/top.v"
+    ],
+    "sound": true,
+    "seconds": 1146
+   },
+   {
+    "id": "stall_moved",
+    "keys": [
+     "category:RTL",
+     "files:several",
+     "file:rtl/mac.v",
+     "file:rtl/top.v"
+    ],
+    "sound": true,
+    "seconds": 738
+   },
+   {
+    "id": "readmux_fix_broke_timer",
+    "keys": [
+     "category:RTL",
+     "files:one",
+     "file:rtl/csr.v"
+    ],
+    "sound": true,
+    "seconds": 378
+   },
+   {
+    "id": "wrap_fix_broke_sat",
+    "keys": [
+     "category:RTL",
+     "files:one",
+     "file:rtl/mac.v"
+    ],
+    "sound": true,
+    "seconds": 429
+   },
+   {
+    "id": "crc_init_param",
+    "keys": [
+     "category:RTL",
+     "files:one",
+     "file:rtl/pktcrc.v"
+    ],
+    "sound": true,
+    "seconds": 315
+   },
+   {
+    "id": "deep_fifo_latent_ptr",
+    "keys": [
+     "category:RTL",
+     "files:several",
+     "file:rtl/timer.v",
+     "file:rtl/top.v"
+    ],
+    "sound": true,
+    "seconds": 642
+   },
+   {
+    "id": "tb_sat_model",
+    "keys": [
+     "category:testbench",
+     "files:one",
+     "file:tb/tb.v"
+    ],
+    "sound": true,
+    "seconds": 1676
+   },
+   {
+    "id": "tb_crc_bit_order",
+    "keys": [
+     "category:testbench",
+     "files:one",
+     "file:tb/tb.v"
+    ],
+    "sound": true,
+    "seconds": 586
+   },
+   {
+    "id": "tb_w1c_model",
+    "keys": [
+     "category:testbench",
+     "files:one",
+     "file:tb/tb.v"
+    ],
+    "sound": true,
+    "seconds": 633
+   },
+   {
+    "id": "tb_prot_overstrict",
+    "keys": [
+     "category:testbench",
+     "files:one",
+     "file:tb/tb.v"
+    ],
+    "sound": true,
+    "seconds": 638
+   },
+   {
+    "id": "tb_timer_period",
+    "keys": [
+     "category:testbench",
+     "files:one",
+     "file:tb/tb.v"
+    ],
+    "sound": true,
+    "seconds": 880
+   }
+  ],
+  "claude": [
+   {
+    "id": "mac_neg_sat",
+    "keys": [
+     "category:RTL",
+     "files:one",
+     "file:rtl/mac.v"
+    ],
+    "sound": true,
+    "seconds": 8
+   },
+   {
+    "id": "crc_no_reinit",
+    "keys": [
+     "category:RTL",
+     "files:one",
+     "file:rtl/pktcrc.v"
+    ],
+    "sound": true,
+    "seconds": 8
+   },
+   {
+    "id": "arb_pointer_stuck",
+    "keys": [
+     "category:RTL",
+     "files:one",
+     "file:rtl/arb.v"
+    ],
+    "sound": true,
+    "seconds": 9
+   },
+   {
+    "id": "timer_early_expire",
+    "keys": [
+     "category:RTL",
+     "files:one",
+     "file:rtl/timer.v"
+    ],
+    "sound": true,
+    "seconds": 13
+   },
+   {
+    "id": "fifo_full_lag",
+    "keys": [
+     "category:RTL",
+     "files:one",
+     "file:rtl/fifo.v"
+    ],
+    "sound": true,
+    "seconds": 17
+   },
+   {
+    "id": "top_stall_dropped",
+    "keys": [
+     "category:RTL",
+     "files:one",
+     "file:rtl/top.v"
+    ],
+    "sound": true,
+    "seconds": 12
+   },
+   {
+    "id": "csr_w1c_priority",
+    "keys": [
+     "category:RTL",
+     "files:one",
+     "file:rtl/csr.v"
+    ],
+    "sound": true,
+    "seconds": 8
+   },
+   {
+    "id": "csr_count_clear_race",
+    "keys": [
+     "category:RTL",
+     "files:one",
+     "file:rtl/csr.v"
+    ],
+    "sound": true,
+    "seconds": 7
+   },
+   {
+    "id": "mac_sat_not_sticky",
+    "keys": [
+     "category:RTL",
+     "files:one",
+     "file:rtl/mac.v"
+    ],
+    "sound": true,
+    "seconds": 6
+   },
+   {
+    "id": "fifo_depth_param",
+    "keys": [
+     "category:RTL",
+     "files:one",
+     "file:rtl/top.v"
+    ],
+    "sound": true,
+    "seconds": 19
+   },
+   {
+    "id": "csr_addr_refactor",
+    "keys": [
+     "category:RTL",
+     "files:one",
+     "file:rtl/csr.v"
+    ],
+    "sound": true,
+    "seconds": 5
+   },
+   {
+    "id": "top_tidy_signed",
+    "keys": [
+     "category:RTL",
+     "files:one",
+     "file:rtl/top.v"
+    ],
+    "sound": true,
+    "seconds": 7
+   },
+   {
+    "id": "skid_fsm_rewrite",
+    "keys": [
+     "category:RTL",
+     "files:one",
+     "file:rtl/skid.v"
+    ],
+    "sound": true,
+    "seconds": 16
+   },
+   {
+    "id": "mac_state_refactor",
+    "keys": [
+     "category:RTL",
+     "files:one",
+     "file:rtl/mac.v"
+    ],
+    "sound": true,
+    "seconds": 6
+   },
+   {
+    "id": "timer_reload_port",
+    "keys": [
+     "category:RTL",
+     "files:several",
+     "file:rtl/timer.v",
+     "file:rtl/top.v"
+    ],
+    "sound": true,
+    "seconds": 12
+   },
+   {
+    "id": "event_bundle",
+    "keys": [
+     "category:RTL",
+     "files:several",
+     "file:rtl/csr.v",
+     "file:rtl/top.v"
+    ],
+    "sound": true,
+    "seconds": 9
+   },
+   {
+    "id": "stall_moved",
+    "keys": [
+     "category:RTL",
+     "files:several",
+     "file:rtl/mac.v",
+     "file:rtl/top.v"
+    ],
+    "sound": true,
+    "seconds": 9
+   },
+   {
+    "id": "readmux_fix_broke_timer",
+    "keys": [
+     "category:RTL",
+     "files:one",
+     "file:rtl/csr.v"
+    ],
+    "sound": true,
+    "seconds": 6
+   },
+   {
+    "id": "wrap_fix_broke_sat",
+    "keys": [
+     "category:RTL",
+     "files:one",
+     "file:rtl/mac.v"
+    ],
+    "sound": true,
+    "seconds": 7
+   },
+   {
+    "id": "crc_init_param",
+    "keys": [
+     "category:RTL",
+     "files:one",
+     "file:rtl/pktcrc.v"
+    ],
+    "sound": true,
+    "seconds": 5
+   },
+   {
+    "id": "deep_fifo_latent_ptr",
+    "keys": [
+     "category:RTL",
+     "files:several",
+     "file:rtl/timer.v",
+     "file:rtl/top.v"
+    ],
+    "sound": true,
+    "seconds": 9
+   },
+   {
+    "id": "tb_sat_model",
+    "keys": [
+     "category:testbench",
+     "files:one",
+     "file:tb/tb.v"
+    ],
+    "sound": true,
+    "seconds": 8
+   },
+   {
+    "id": "tb_crc_bit_order",
+    "keys": [
+     "category:testbench",
+     "files:one",
+     "file:tb/tb.v"
+    ],
+    "sound": true,
+    "seconds": 8
+   },
+   {
+    "id": "tb_w1c_model",
+    "keys": [
+     "category:testbench",
+     "files:one",
+     "file:tb/tb.v"
+    ],
+    "sound": true,
+    "seconds": 8
+   },
+   {
+    "id": "tb_prot_overstrict",
+    "keys": [
+     "category:testbench",
+     "files:one",
+     "file:tb/tb.v"
+    ],
+    "sound": true,
+    "seconds": 7
+   },
+   {
+    "id": "tb_timer_period",
+    "keys": [
+     "category:testbench",
+     "files:one",
+     "file:tb/tb.v"
+    ],
+    "sound": true,
+    "seconds": 12
+   }
+  ]
+ }
+}

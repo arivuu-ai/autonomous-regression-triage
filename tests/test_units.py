@@ -1,6 +1,7 @@
 """Unit tests of the pieces that decide things: signatures, bisection, the gate's rules,
 the edit guard and the waveform comparison. No simulator or model needed."""
 import pytest
+from pathlib import Path
 import fix, sim, triage, vcd
 
 PASS, FAIL = "x\nTEST PASSED\n", "ERROR @ 120 [CSR] read mismatch: addr=6 exp=0009 got=000a\n[EOT]\n"
@@ -205,3 +206,71 @@ def test_finish_turn_answers_from_saved_reasoning(monkeypatch):
     assert prop.root_cause == "r" and (tin, tout) == (260, 70) and fix.LAST.finished
     assert sent[1]["think"] is False and "it is the timer model" in sent[1]["messages"][-1]["content"]
     assert sent[1]["options"]["num_predict"] == 4096 and "think" not in sent[0]
+
+
+# ---- checks added behind the gate
+
+def test_flaky_rate_test_needs_a_clear_rise():
+    assert fix.p_fails_more(20, 60, 22, 60) > 0.3            # about the same
+    assert fix.p_fails_more(20, 60, 45, 60) < 0.001          # a third to three quarters
+    assert fix.p_fails_more(0, 60, 0, 60) == 1
+
+
+def test_fix_that_makes_a_flaky_test_fail_more_often_is_rejected(gate_env, monkeypatch):
+    cluster, base = gate_env
+    rates = {"base": (20, 60), "cand": (45, 60)}
+    monkeypatch.setattr(fix, "fail_count", lambda vvp, t, cache=False: rates[str(vvp)])
+    assert "fails more often" in fix.flaky_worse(cluster, "base", "cand")
+    rates["cand"] = (23, 60)
+    assert fix.flaky_worse(cluster, "base", "cand") is None
+    assert fix.flaky_worse([("flaky", 1)], "base", "cand") is None      # the cluster's own flaky test is not compared
+
+
+def rec(n, rnd=1, accepted=True, why=None):
+    return dict(n=n, accepted=accepted, tier="t" if accepted else None, round=rnd if accepted else None, errors=[],
+                attempts=[dict(tier="t", round=rnd, diff="", rejected_because=why,
+                               proposal=dict(root_cause="", why_these_tests_fail="", confidence="low", review_notes="",
+                                             edits=[dict(file=f"rtl/{n}.v", old_text="a", new_text="b")]))])
+
+
+def test_fixes_accepted_in_one_round_are_gated_together(monkeypatch):
+    """1 and 2 pass together, 3 breaks the set: only 3 loses its acceptance."""
+    results = {n: rec(n) for n in (1, 2, 3)}
+    monkeypatch.setattr(fix, "nightly_on", lambda base, edits, name: (Path("x"), sorted(e["file"] for e in edits)))
+    monkeypatch.setattr(fix, "gate", lambda n, k, jobs, base_pass, files, base_dir, free=(), cand=None:
+                        "2 jobs outside this cluster changed result" if "rtl/3.v" in files else None)
+    fix.settle_round(1, results, {1: [], 2: [], 3: []}, None, {})
+    assert [results[n]["accepted"] for n in (1, 2, 3)] == [True, True, False]
+    assert "not together with the fix accepted in the same round for cluster 1, 2" in results[3]["attempts"][-1]["rejected_because"]
+
+
+def test_partial_fix_is_the_best_rejection_that_touched_nothing_else():
+    r = rec(1, accepted=False, why="12 of 29 jobs in this cluster still fail, for example:")
+    r["attempts"].insert(0, dict(r["attempts"][0], rejected_because="3 of 29 jobs in this cluster still fail\n"
+                                                                    "2 jobs outside this cluster changed result"))
+    assert fix.partial_fix(r)[:2] == (12, 29)
+    assert fix.partial_fix(rec(1, accepted=False, why="The edited source does not compile:")) is None
+
+
+def test_blocked_fixes_are_accepted_as_a_set(monkeypatch):
+    """Both clusters have a fix that cannot pass alone; together they pass: accept both."""
+    results = {n: rec(n, accepted=False, why="5 of 9 jobs in this cluster still fail") for n in (1, 2)}
+    monkeypatch.setattr(fix, "nightly_on", lambda base, edits, name: (Path("x"), {}))
+    monkeypatch.setattr(fix, "gate", lambda *a, **k: None)
+    assert fix.joint_round(1, ["t"], [(1, {}), (2, {})], results, {1: [], 2: []}, None, {})
+    assert all(r["accepted"] and r["round"] == 1 and r["attempts"][-1]["joint"] for r in results.values())
+    results = {n: rec(n, accepted=False, why="5 of 9 jobs in this cluster still fail") for n in (1,)}
+    assert not fix.joint_round(1, ["t"], [(1, {})], results, {1: []}, None, {})      # one cluster cannot be blocked by another
+
+
+def test_router_skips_only_with_a_reason():
+    import router
+    c = dict(category="testbench", files=["tb/tb.v"])
+    past = [dict(id=str(i), keys=router.keys(c), sound=False, seconds=1) for i in range(router.MIN_N)]
+    policy = dict(results={"small": past, "big": [dict(r, sound=True) for r in past]})
+    order, notes = router.route(c, ["small", "big", "claude"], policy)
+    assert order == ["big", "claude"] and notes[0][1] == "skip" and "track record" in notes[0][2]
+    assert router.route(c, ["small", "big", "claude"], None)[0] == ["small", "big", "claude"]       # no policy, no skipping
+    assert router.route(c, ["small", "claude"], policy, frontier_off=True)[0] == ["small"]           # last resort stays
+    assert router.route(c, ["big@h:1", "claude"], policy, prompt_chars=300000, local_ctx=16384)[0] == ["claude"]
+    assert router.route(dict(category="RTL", files=["rtl/a.v"]), ["small"], dict(results={"small": past[:2]}))[0] == ["small"]
