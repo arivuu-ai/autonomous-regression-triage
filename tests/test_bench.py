@@ -1,6 +1,6 @@
 """The benchmark's own scoring (bench/bench.py): the second check on an accepted fix, what gets
 saved and what does not, and the report. One testbench scenario is built once; scripted replies
-stand in for the model. About three minutes."""
+stand in for the model. One of the harder cases is built for the end-to-end scoring. About a minute."""
 import json, os, re, subprocess, sys
 import pytest
 from conftest import ROOT
@@ -116,3 +116,60 @@ def test_report_counts_match_the_saved_results(out, runs):
     assert cell["noop"].startswith("no fix (1 rejected")
     unsound = text.split("## Accepted by the gate but unsound", 1)[1]
     assert f"weak / {SID}" in unsound and "ref /" not in unsound
+
+
+# ---- harder cases: scored end to end
+
+HARD = "two_bugs_disjoint"
+
+
+@pytest.fixture(scope="module")
+def hard(tmp_path_factory):
+    d = tmp_path_factory.mktemp("hard")
+    r = bench(d, "build", "--hard", "--only", HARD)
+    assert r.returncode == 0 and "perfect-model=resolves" in r.stdout and "OK" in r.stdout, r.stdout + r.stderr
+    return d
+
+
+def hard_run(out, name, script):
+    f = out / f"{name}.json"
+    f.write_text(json.dumps(script))
+    r = bench(out, "run", "--hard", "--tier", f"replay:{f}", "--tag", name, "--only", HARD)
+    return r, json.loads((out / HARD / "report" / f"bench.{name}.json").read_text())
+
+
+def test_hard_case_is_resolved_only_when_every_bug_is_fixed(hard):
+    perfect = json.loads((hard / HARD / "report" / "perfect.json").read_text())
+    assert len(perfect) == 2
+    r, x = hard_run(hard, "both", perfect)
+    assert re.search(rf"{HARD}\s+resolved 2/2", r.stdout), r.stdout + r.stderr
+    assert x["accepted"] and x["sound"] and (x["clusters"], x["clusters_accepted"], x["edits"]) == (2, 2, 2)
+    assert x["nightly_fails"] == 0 and x["held_out_fails"] == [] and x["attempts"] == 2
+
+    one = dict([sorted(perfect.items())[0]])           # the model fixes one bug and has no answer for the other
+    r, x = hard_run(hard, "one", one)
+    assert re.search(rf"{HARD}\s+not resolved 1/2", r.stdout), r.stdout + r.stderr
+    assert not x["accepted"] and not x["sound"] and x["clusters_accepted"] == 1 and x["edits"] == 1
+    assert x["nightly_fails"] > 0 and x["held_out_fails"] and any("replay script exhausted" in e for e in x["errors"])
+
+    r = bench(hard, "report")
+    row = next(l for l in r.stdout.splitlines() if l.startswith(f"| {HARD} "))
+    head = next(l for l in r.stdout.splitlines() if l.startswith("| Case "))
+    cell = dict(zip([c.strip() for c in head.strip("|").split("|")], [c.strip() for c in row.strip("|").split("|")]))
+    assert cell["Triage blamed the right commits"] == "yes" and cell["Perfect model"] == "resolves"
+    assert cell["both"] == "resolved, 2 of 2 clusters fixed" and cell["one"] == "not resolved, 1 of 2 clusters fixed"
+
+
+def test_accepted_fixes_that_do_not_apply_together_are_not_a_resolution(hard):
+    """Each fix record says accepted, but the second edits text the first has already replaced."""
+    rep = hard / HARD / "report"
+    fx = json.loads((rep / "fixes.perfect.json").read_text())
+    first = fx["results"][0]["attempts"][-1]["proposal"]["edits"]
+    fx["results"][1]["attempts"][-1]["proposal"]["edits"] = first
+    (rep / "fixes.clash.json").write_text(json.dumps(fx))
+    r = subprocess.run([sys.executable, str(ROOT / "bench" / "bench.py"), "_oracle", HARD, "clash"], capture_output=True, text=True,
+                       env=dict(os.environ, BENCH_OUT=str(hard), TRIAGE_BUILD=str(hard / HARD), TRIAGE_SEEDS="10",
+                                PATH=f"{ROOT / '.tools' / 'bin'}:{os.environ['PATH']}"))
+    assert r.returncode == 0, r.stderr
+    x = json.loads(r.stdout.splitlines()[-1])
+    assert not x["accepted"] and not x["sound"] and x["combined"] == "accepted fixes do not apply together"

@@ -734,8 +734,9 @@ S += [H1("9. What this does not show yet"),
               "at it. One trap bug is built this way: a deeper FIFO exposes an old pointer-width bug elsewhere. The larger model fixed it; the smaller did not."],
              ["Passing simulation is not sign-off", "An accepted fix is consistent with the jobs that were run. It says nothing "
               "about timing, area, power or behaviour the tests do not exercise. A human review remains essential."],
-             ["Live model clients untested", "51 automated tests cover triage, the fix loop, the router, the gate's rules, the benchmark's scoring "
-              "and the trace page with a scripted model. The code that talks to a live model is still checked only by real runs."],
+             ["Tests use stand-ins for the model", "75 automated tests cover triage, the fix loop, the router, the gate's rules, the benchmark's scoring, "
+              "the trace page and the model clients. The clients are tested against a fake server, so a change in a real "
+              "server's behaviour would show only in a real run."],
              ["Open-source simulator, fake farm", "Icarus Verilog instead of a commercial simulator; farm failures are injected by "
               "a script, not observed on a real cluster."]],
             [50 * mm, 120 * mm]),

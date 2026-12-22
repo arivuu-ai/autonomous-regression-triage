@@ -86,7 +86,7 @@ flowchart TD
 
 **Not built yet**
 
-- The automated tests (51, about 5 minutes) cover triage, the fix loop, the router, the checks behind the gate, the benchmark scoring and the trace page with a scripted model. The live model clients (Claude API, Ollama streaming) are exercised only by real runs, apart from one finish-turn test; the benchmark's hard-case scoring is covered only through the build's perfect-model check.
+- The automated tests (75, about 5 minutes) cover triage, the fix loop, the router, the checks behind the gate, the benchmark scoring (single-bug and harder cases), the trace page and the model clients. The clients are tested against a fake Ollama server and a stand-in for the Claude SDK, so a change in how a real server behaves would show only in a real run.
 - The benchmark does not separate the frontier model from the larger local one: both fix all 26 and resolve all 8, so it cannot yet say what needs the frontier model.
 - The router's track-record rule has too little history to act on: with 26 bugs it never has grounds to skip a tier.
 - The provisional base has resolved blocked bugs only with scripted model replies. With live Qwen 4 on rtl_and_tb_overlap it engaged but the model ran out of output on the provisional turn; the case resolves through the finish turn and ordinary rounds instead.
