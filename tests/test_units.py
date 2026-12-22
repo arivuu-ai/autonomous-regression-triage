@@ -274,3 +274,13 @@ def test_router_skips_only_with_a_reason():
     assert router.route(c, ["small", "claude"], policy, frontier_off=True)[0] == ["small"]           # last resort stays
     assert router.route(c, ["big@h:1", "claude"], policy, prompt_chars=300000, local_ctx=16384)[0] == ["claude"]
     assert router.route(dict(category="RTL", files=["rtl/a.v"]), ["small"], dict(results={"small": past[:2]}))[0] == ["small"]
+
+
+def test_trace_page_escapes_model_text():
+    import trace
+    d = trace.diff_html("--- a/rtl/x.v\n+++ b/rtl/x.v\n-assign y = a<b;\n+assign y = a<=b && c>d;\n context <script>")
+    assert "<script>" not in d and "a&lt;b" in d and d.count('class="a"') == 1 and d.count('class="d"') == 1
+    s = trace.step("llm", "model", "cause: <b>bold</b>", "<p>ok</p>")
+    assert "&lt;b&gt;bold" in s and "<p>ok</p>" in s
+    t = trace.checks_table([(True, "compiles", "iverilog"), (False, "x<y", "1 & 2")])
+    assert t.count('class="ok"') == 1 and t.count('class="no"') == 1 and "x&lt;y" in t and "1 &amp; 2" in t

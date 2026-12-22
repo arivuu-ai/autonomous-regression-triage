@@ -13,7 +13,7 @@ Needs `python3`, `git`, and `iverilog`/`vvp` on PATH or in `.tools/bin`
 (`ant auth login`, or set `ANTHROPIC_API_KEY`); it sends the design source to
 the API.
 
-    python3 -m pytest tests    # 42 tests, about 4 minutes, no model needed
+    python3 -m pytest tests    # 51 tests, about 5 minutes, no model needed
 
 The tests run the demo end to end with a scripted model, build four benchmark cases (two bugs
 on the same jobs, a blocked pair, a flaky test, a weakened testbench fix), and check the gate's

@@ -130,3 +130,69 @@ def test_weakened_testbench_fix_is_rejected(tmp_path):
     assert not x["accepted"] and "no longer catches" in x["attempts"][0]["rejected_because"]
     stage(build, "fix.py", "--tiers", f"replay:{build / 'weak.json'}", "--tag", "weak", TRIAGE_SEEDS="10", TB_MUTANTS="0", check=False)
     assert json.loads((build / "report" / "fixes.weak.json").read_text())["results"][0]["accepted"]     # the gate alone is fooled
+
+
+def page_shape(text):
+    """Parse the trace page; fail on a tag closed out of order. Returns (visible text, tag counts)."""
+    from html.parser import HTMLParser
+    void = {"meta", "br", "hr", "img", "input", "link"}
+
+    class P(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.open, self.seen, self.text = [], {}, []
+
+        def handle_starttag(self, tag, attrs):
+            self.seen[tag] = self.seen.get(tag, 0) + 1
+            if tag not in void:
+                self.open.append(tag)
+
+        def handle_endtag(self, tag):
+            assert self.open and self.open[-1] == tag, f"</{tag}> closes <{self.open[-1] if self.open else None}>"
+            self.open.pop()
+
+        def handle_data(self, data):
+            if self.open and self.open[-1] not in ("style", "script"):
+                self.text.append(data)
+    p = P()
+    p.feed(text)
+    p.close()
+    assert p.open == [], p.open
+    return " ".join(" ".join(p.text).split()), p.seen
+
+
+def test_trace_page_follows_the_run(demo):
+    """The page before any fix step, with every reference fix accepted, and with a fix record
+    left over from another history."""
+    tri = json.loads((demo / "report" / "triage.json").read_text())
+    page, fixes = demo / "report" / "trace.html", demo / "report" / "fixes.json"
+    n = len(tri["clusters"])
+    fixes.unlink(missing_ok=True)
+    stage(demo, "trace.py")
+    text, seen = page_shape(page.read_text())
+    assert seen["details"] == n and text.count("no fix step run") == n and "Gate self-test" not in text
+    for c in tri["clusters"]:
+        assert c["subject"] in text and c["culprit"][:8] in text
+    assert f"{tri['jobs']} jobs in the nightly" in text and f"{tri['failed']} reported failed" in text
+    assert f"{sum(len(c['jobs']) for c in tri['clusters'])} real failures" in text and f"{n} root-cause commits" in text
+
+    script = demo / "ref.json"
+    script.write_text(json.dumps(reference_script(demo)))
+    stage(demo, "fix.py", "--tiers", f"replay:{script}")
+    stage(demo, "trace.py")
+    text, seen = page_shape(page.read_text())
+    assert seen["details"] == n and text.count("· fix accepted") == n and "no fix step run" not in text
+    assert text.count("Accepted as a candidate for human review") == n
+    assert f"{n} fixes passed the gate" in text and "0 failing with all fixes applied" in text
+    selftest = text.split("Gate self-test", 1)[1]
+    assert selftest.count("rejected") >= 4 and "accepted ACCEPTED" not in selftest and "ACCEPTED" not in selftest
+    for why in ("not an existing file under rtl/", "does not compile", "still fail", "outside this cluster"):
+        assert why in selftest, why
+
+    fx = json.loads(fixes.read_text())
+    fx["results"][0]["culprit"] = "0" * 40                # as if triage had since blamed another commit
+    fixes.write_text(json.dumps(fx))
+    stage(demo, "trace.py")
+    text, _ = page_shape(page.read_text())
+    assert text.count("no fix step run") == 1 and text.count("· fix accepted") == n - 1
+    fixes.unlink()
