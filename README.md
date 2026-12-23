@@ -13,7 +13,7 @@ Needs `python3`, `git`, and `iverilog`/`vvp` on PATH or in `.tools/bin`
 (`ant auth login`, or set `ANTHROPIC_API_KEY`); it sends the design source to
 the API.
 
-    python3 -m pytest tests    # 75 tests, about 5 minutes, no model needed
+    python3 -m pytest tests    # 79 tests, about 7 minutes, no model needed
 
 The tests run the demo end to end with a scripted model, build four benchmark cases (two bugs
 on the same jobs, a blocked pair, a flaky test, a weakened testbench fix), and check the gate's
@@ -60,6 +60,7 @@ that passes the gate. All 8 harder cases still resolve with the perfect model.
 ## Layout
 
 - `design/` baseline RTL (FIFO -> MAC, arbiter) and self-checking testbench
+- `designs/picorv32/` an open-source RISC-V core with an adapted testbench and 48 firmware tests; `designs/picorv32_fw/` builds the firmware (see "Porting to a real design")
 - `triage/history.py` builds a 9-commit history: 3 RTL bugs, 1 testbench bug, 4 benign commits
 - `triage/regress.py` runs 13 tests x 20 seeds at HEAD and injects farm failures
 - `triage/triage.py` stages 0-2; reads only logs, results and the git repo
@@ -331,6 +332,107 @@ So the earlier "26 against 13" overstated what the evidence is worth in fixes. M
 model that would not stop deliberating, and a cheap second turn closes it to 26 against 22. What the
 evidence still buys on this benchmark: the last four bugs, far fewer wrong proposals for the gate to
 catch (0 against 15), and about 3.5 times less output. With the evidence, a run of the original 26 with the finish turn switched on used it once and fixed all 26 (above).
+
+## Porting to a real design (`designs/picorv32`)
+
+Everything above runs on a 300-line design written for this prototype. To see what breaks on a real
+one, the pipeline was pointed at [PicoRV32](https://github.com/YosysHQ/picorv32) (ISC licence,
+commit `ef203c2`): a RISC-V CPU of 3,049 lines and eight modules in one file, behind an AXI4-Lite
+adapter, running real firmware. The nightly is 48 tests x 10 seeds: 45 instruction tests from
+riscv-tests, two C programs and upstream's whole firmware image. The seed sets the bus handshake
+timing and the interrupt phase. A test takes about a second; the two longest take 10 to 15.
+
+    python3 bench/bench.py build --pico                    # 15 seeded-bug histories, validated
+    python3 bench/bench.py run --pico --tier claude --tag claude
+    python3 bench/bench.py report
+
+The firmware sources and the script that builds the images are in `designs/picorv32_fw/` (needs a
+RISC-V gcc; the built images are checked in, so running the benchmark does not).
+
+**What the design has to provide.** The stages read only logs, results and git, but they assume a
+layout: `rtl/*.v` and `tb/tb.v`, a top module `tb` with the design instantiated as `dut`, plusargs
+`+TEST`, `+SEED` and `+DUMP`, log lines `ERROR @ <time> [TAG] ...` and `TEST PASSED`, and a
+`tests.list`. PicoRV32's RTL is used unchanged. Its testbench was adapted to this contract (about
+350 lines): seeded bus timing, a console monitor that turns the firmware's own `ERROR` print into a
+tagged log line, bus and memory checks, and a cycle budget per test. On a customer's design this
+adapter is the first piece of work, and it is their simulator and their log format, not Icarus.
+
+**What had to change in the pipeline.** Four things, none of them in the method:
+
+- *Several modules in one file.* Mapping a changed line to waveform signals assumed one module per
+  file. It now maps each line to the module that holds it and to that module's instance names.
+- *Files beside the testbench.* A simulation now runs in its source tree, so the testbench can load
+  firmware images.
+- *Bytes that are not text.* A broken CPU prints garbage on its console; reading a log no longer
+  assumes UTF-8.
+- *Cost knobs.* Simulations here are a thousand times longer than on the toy design, so the number
+  run side by side (`SIM_THREADS`), the time allowed per planted bug (`TB_MUTANT_TIMEOUT`) and the
+  seeds each planted bug is run on (`TB_GUARD_SEEDS`) are now settings.
+
+**The 15 bugs.** One per history, each among five benign commits: 6 easy, 2 subtle, 2 noisy, 1 trap
+and 4 testbench (`bench/scenarios_pico.py`). They are single-line or few-line slips of the kind a
+refactor makes: a sign extension taken from the wrong bit, a signed comparison where unsigned was
+meant, a write strobe for the wrong half, a handshake that waits for the wrong signal.
+
+**Stages 0-2.** All 15 histories validate: the 25 injected farm failures are set aside, the seeded
+commit is blamed, and the line that holds the bug is ranked first, including the one hidden among
+seven changed places. Triage takes 4 to 12 minutes per history, 207 to 477 extra simulations, and
+about an hour (4,347 simulations) for each of the three bugs that fail every job, because every
+failing job is bisected. Bisecting one representative per signature would remove most of that.
+
+**Stage 3 with a perfect model.** The hand-written fix for each of the 15 was replayed through
+fix.py: all 15 were accepted and sound on the held-out jobs, first attempt, and the trap's plain revert
+does not compile, as intended. A design fix takes about 4 minutes to gate
+(480 jobs at HEAD, 480 on the candidate, then 480 held-out jobs). A testbench fix takes 30 to 40
+minutes, nearly all of it the testbench guard: 32 planted bugs, each simulated on two seeds of every
+test, under three testbenches.
+
+**What this showed that the toy design did not.**
+
+- *Functional bugs here fail on every seed.* A search over 233 single-token changes in the fetch,
+  interrupt and bus logic found one whose failures depend on the seed, and that one breaks almost
+  everything. Randomising bus timing does not make a CPU bug intermittent; it would take randomised
+  programs. So the benchmark has no seed-dependent RTL bug, and the flaky-rate check is not
+  exercised here.
+- *Some bugs are invisible.* Four of the first candidate bugs (a branch-target bit, two interrupt
+  paths, a jump immediate) failed no test at all. The pipeline cannot triage what the regression
+  does not catch.
+- *"No design signal differs" is not a reliable sign of a testbench bug.* On the toy design a
+  checker bug left every design signal identical. Here a bug in the testbench's memory model
+  changes 189 of 421 design signals, because the testbench feeds the design. The category still
+  comes from which files the commit touched, which is right in all 15.
+- *The whole design no longer fits a small model's window.* The prompt carries every RTL file: 95 KB,
+  about 35,000 tokens, more than the 32,768-token context the local model ran with on the toy
+  design. The router's "will not fit" rule fires, so the local run below asks for a 65,536-token window. On
+  a design ten times this size the prompt must be cut down to the modules around the suspect line.
+  Not built.
+- *The testbench guard is the expensive check.* At the toy design's settings (96 planted bugs on
+  every job) it would take hours per candidate. Cut to 32 planted bugs on two seeds per test it
+  takes about half an hour and still accepted all four right testbench fixes.
+
+**Qwen 4 on these 15** (qwen4:35b-a3b on the CPU, 2026-12-22, tag `qwen4-ctx64k`,
+`LOCAL_CTX=65536 LOCAL_MAX_OUT=8192 LOCAL_FINISH=4096 LOCAL_IDLE=2400 LOCAL_TIMEOUT=5400`, with the
+triage evidence):
+
+| Class | Bugs | Accepted / sound |
+|---|---|---|
+| easy | 6 | 6 / 6 |
+| subtle | 2 | 2 / 2 |
+| noisy | 2 | 2 / 2 |
+| trap | 1 | 1 / 1 |
+| tb | 4 | 4 / 4 |
+| all | 15 | 15 / 15 |
+
+All 15 on the first attempt, none needing the finish turn, with no wrong proposal for the gate to
+catch: 813,946 tokens in, 57,296 out, 3.0 hours of model time. The cost has moved from writing to
+reading. Each prompt is about 39,000 tokens (54,000 with the testbench), so a bug costs 7 to 26
+minutes of model time on this CPU against under 7 on the toy design, almost all of it reading the
+source. Nothing left the machine.
+
+This is still a kind test of the model: one bug per history, and the model is shown the culprit
+diff with the suspect line ranked first. It says the pipeline and a local model carry over to a real
+3,000-line core. It does not say how they do on bugs that need the design understood, and the
+Claude baseline has not been run on these 15.
 
 ## What this does not show
 

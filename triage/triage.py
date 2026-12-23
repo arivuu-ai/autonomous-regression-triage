@@ -139,17 +139,27 @@ def idents(lines):
 
 
 def instance_map(snap):
-    """{rtl file: set of instance names its module appears under in the waveform}."""
+    """{rtl file: [(first line, last line, instance names)]}, one entry per module in the file:
+    the names that module appears under in the waveform. A module nothing in rtl/ instantiates
+    is taken to be the one the testbench instantiates as `dut`."""
     files = {p: p.read_text() for p in (snap / "rtl").glob("*.v")}
     out = {}
     for p, text in files.items():
-        mod = re.search(r"^\s*module\s+(\w+)", text, re.M)
-        if not mod:                       # a defines or package file
-            continue
-        mod = mod.group(1)
-        pat = rf"^\s*{mod}\s*(?:#\s*\((?:[^()]|\([^()]*\))*\))?\s*(\w+)\s*\("
-        out[f"rtl/{p.name}"] = {m for t in files.values() for m in re.findall(pat, t, re.M)} or {"dut"}
+        mods = [(m.group(1), text.count("\n", 0, m.start()) + 1) for m in re.finditer(r"^\s*module\s+(\w+)", text, re.M)]
+        spans = []
+        for k, (mod, first) in enumerate(mods):
+            last = mods[k + 1][1] - 1 if k + 1 < len(mods) else text.count("\n") + 1
+            pat = rf"^\s*{mod}\s*(?:#\s*\((?:[^()]|\([^()]*\))*\))?\s*(\w+)\s*\("
+            spans.append((first, last, {m for t in files.values() for m in re.findall(pat, t, re.M)} or {"dut"}))
+        if spans:                         # none: a defines or package file
+            out[f"rtl/{p.name}"] = spans
     return out
+
+
+def instances_at(insts, file, line):
+    """Instance names of the module that holds this line of this file."""
+    spans = insts.get(file, [])
+    return next((names for first, last, names in spans if first <= line <= last), spans[0][2] if spans else set())
 
 
 def localise(cluster, parent):
@@ -172,10 +182,11 @@ def localise(cluster, parent):
         if h["file"] not in insts:
             continue
         lhs, every = idents(h["added"] + h["removed"])
+        names = instances_at(insts, h["file"], h["start"])
         best = None
         for name, (t, kind) in div.items():
             *scope, leaf = name.split(".")
-            if leaf in every and scope and scope[-1] in insts[h["file"]]:
+            if leaf in every and scope and scope[-1] in names:
                 key = (t, leaf not in lhs, kind != "reg")
                 if best is None or key < best[0]:
                     best = (key, name)
@@ -216,7 +227,7 @@ def main():
     # stage 0b: does each simulation failure repeat at HEAD?
     def repeats(f):
         return all(not sim.passed(sim.run(head, f["test"], f["seed"])) for _ in range(RERUNS))
-    with ThreadPoolExecutor(8) as ex:
+    with ThreadPoolExecutor(sim.THREADS) as ex:
         rep_ok = list(ex.map(repeats, real))
     flaky = [f for f, ok in zip(real, rep_ok) if not ok]
     FLAKY.update(f["test"] for f in flaky)
@@ -228,7 +239,7 @@ def main():
     commits = sim.git("rev-list", "--reverse", f"{last_good}..{head}").split()
     for sha in [last_good] + commits:
         sim.snapshot(sha)
-    with ThreadPoolExecutor(8) as ex:
+    with ThreadPoolExecutor(sim.THREADS) as ex:
         culprits = list(ex.map(lambda f: bisect_latest(commits, last_good, f["test"], f["seed"]), real))
     # confirm: a failure where the job was blamed. Noise only ever adds failures, so a job
     # that passes there was blamed on a flaky result.
@@ -236,21 +247,21 @@ def main():
         f, (c, _) = fc
         return f["test"] not in FLAKY and any(sim.passed(sim.run(c or last_good, f["test"], f["seed"]))
                                               for _ in range(RERUNS))
-    with ThreadPoolExecutor(8) as ex:
+    with ThreadPoolExecutor(sim.THREADS) as ex:
         new = {f["test"] for (f, _), bad in zip(zip(real, culprits), ex.map(unconfirmed, zip(real, culprits))) if bad}
     if new:
         FLAKY.update(new)
         for k in [k for k in _cache if k[1] in new]:
             del _cache[k]
         redo = [i for i, f in enumerate(real) if f["test"] in new]
-        with ThreadPoolExecutor(8) as ex:
+        with ThreadPoolExecutor(sim.THREADS) as ex:
             for i, r in zip(redo, ex.map(lambda i: bisect_latest(commits, last_good, real[i]["test"], real[i]["seed"]), redo)):
                 culprits[i] = r
     # bisection never simulates HEAD (the nightly said it fails), so a flaky job that passed
     # everywhere it was tried lands on HEAD: keep a flaky test's job only if it really fails
     # FLAKY_TRIES runs in a row where it was blamed
     check = [i for i, f in enumerate(real) if f["test"] in FLAKY]
-    with ThreadPoolExecutor(8) as ex:
+    with ThreadPoolExecutor(sim.THREADS) as ex:
         solid = list(ex.map(lambda i: fails_at(culprits[i][0] or last_good, real[i]["test"], real[i]["seed"]), check))
     noise = {i for i, ok in zip(check, solid) if not ok}
     flaky += [real[i] for i in sorted(noise)]

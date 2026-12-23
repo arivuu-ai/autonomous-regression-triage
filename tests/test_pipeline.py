@@ -1,6 +1,6 @@
 """End-to-end tests on the real simulator, with a scripted stand-in for the model.
 About a minute in total. Each test builds into its own temporary directory."""
-import json, os, subprocess, sys
+import json, os, re, subprocess, sys
 import pytest
 from conftest import ROOT, stage
 
@@ -196,3 +196,20 @@ def test_trace_page_follows_the_run(demo):
     text, _ = page_shape(page.read_text())
     assert text.count("no fix step run") == 1 and text.count("· fix accepted") == n - 1
     fixes.unlink()
+
+
+def test_picorv32_runs_under_the_layout_contract(tmp_path):
+    """The open-source design compiles as rtl/*.v + tb/tb.v, loads its firmware image from beside
+    the testbench, and reports a pass and a seeded failure in the log format the stages read."""
+    import shutil, sim
+    d = tmp_path / "pico"
+    shutil.copytree(ROOT / "designs" / "picorv32", d)
+    vvp = sim.compile_dir(d)
+    assert sim.passed(sim.run_vvp(vvp, "lb", 1))
+    assert sim.passed(sim.run_vvp(vvp, "c_sieve", 2))
+    rtl = d / "rtl" / "picorv32.v"
+    old = "latched_is_lb: reg_out <= $signed(mem_rdata_word[7:0]);"
+    assert rtl.read_text().count(old) == 1
+    rtl.write_text(rtl.read_text().replace(old, "latched_is_lb: reg_out <= mem_rdata_word[7:0];"))
+    log = sim.run_vvp(sim.compile_dir(d), "lb", 1)
+    assert not sim.passed(log) and re.search(r"ERROR @ \d+ \[ISA\] lb: check \d+ failed", log), log

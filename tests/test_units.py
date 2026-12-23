@@ -284,3 +284,34 @@ def test_trace_page_escapes_model_text():
     assert "&lt;b&gt;bold" in s and "<p>ok</p>" in s
     t = trace.checks_table([(True, "compiles", "iverilog"), (False, "x<y", "1 & 2")])
     assert t.count('class="ok"') == 1 and t.count('class="no"') == 1 and "x&lt;y" in t and "1 &amp; 2" in t
+
+
+def test_each_module_in_a_file_gets_its_own_instance_names(tmp_path):
+    (tmp_path / "rtl").mkdir()
+    (tmp_path / "rtl" / "soc.v").write_text(
+        "module core (input clk);\nendmodule\n"                                   # lines 1-2
+        "module mul #(parameter W = 8) (input clk);\nendmodule\n"                 # lines 3-4
+        "module top (input clk);\n  core core0 (.clk(clk));\n"                    # lines 5-
+        "  mul #(.W(16)) mul_a (.clk(clk));\n  mul mul_b (.clk(clk));\nendmodule\n")
+    (tmp_path / "rtl" / "defs.v").write_text("`define W 8\n")
+    insts = triage.instance_map(tmp_path)
+    assert list(insts) == ["rtl/soc.v"]                                             # a file with no module has no entry
+    assert triage.instances_at(insts, "rtl/soc.v", 1) == {"core0"}
+    assert triage.instances_at(insts, "rtl/soc.v", 4) == {"mul_a", "mul_b"}
+    assert triage.instances_at(insts, "rtl/soc.v", 7) == {"dut"}                    # nothing instantiates top: the testbench does
+    assert triage.instances_at(insts, "rtl/defs.v", 1) == set()
+
+
+def test_guard_can_be_limited_to_a_few_seeds_of_each_test():
+    jobs = [(t, s) for s in (1, 2, 3) for t in ("a", "b")]
+    assert fix.first_seeds(jobs, 0) == jobs
+    assert fix.first_seeds(jobs, 2) == [("a", 1), ("b", 1), ("a", 2), ("b", 2)]
+
+
+def test_console_bytes_that_are_not_text_do_not_crash_a_run(tmp_path, monkeypatch):
+    monkeypatch.setattr(sim, "tool", lambda name: "printf")                         # "printf -n ..." prints its next argument
+    import subprocess
+    real = subprocess.run
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **k: real(["printf", r"ok \377\376 TEST PASSED\n"], **k))
+    (tmp_path / "x.vvp").write_text("a compiled simulation would be here")
+    assert sim.passed(sim.run_vvp(tmp_path / "x.vvp", "t", 1))

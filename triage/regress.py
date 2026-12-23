@@ -39,7 +39,7 @@ def main():
     head = json.loads((sim.BUILD / "manifest.json").read_text())["head"]
     (OUT / "logs").mkdir(parents=True, exist_ok=True)
     sim.snapshot(head)
-    with ThreadPoolExecutor(8) as ex:
+    with ThreadPoolExecutor(sim.THREADS) as ex:
         res = list(ex.map(lambda ts: job(head, *ts), [(t, s) for t in TESTS for s in SEEDS]))
     results = [r for r, _ in res]
     (OUT / "results.json").write_text(json.dumps(results, indent=1))

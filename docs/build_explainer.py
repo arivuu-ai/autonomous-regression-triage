@@ -289,7 +289,7 @@ S += [Spacer(1, 50 * mm),
                 "has, and then walks through the approach one stage at a time, with the numbers from the runs "
                 "made so far and an honest list of what is still unproven.", B),
       Spacer(1, 60 * mm),
-      Paragraph("Status as of 22 December 2026. All results are from synthetic designs with deliberately planted bugs.", ss["small"]),
+      Paragraph("Status as of 22 December 2026. All results are from deliberately planted bugs, on two synthetic designs and one open-source processor core.", ss["small"]),
       NextPageTemplate("body"), PageBreak()]
 
 toc = TableOfContents()
@@ -324,7 +324,9 @@ S += [H1("1. The short version"),
           "only when given a second turn to answer. Without the triage evidence it fixed 22 of the 26.",
           "The frontier model (Claude) fixed all 26 and resolved all 8 as well, about seventy times faster. On these bugs "
           "the local model matches it on fixes; the benchmark is too easy to show how far apart they are.",
-          "None of this has yet been run on a real chip design, a commercial simulator or a real compute farm. Section 9 "
+          "Ported to PicoRV32, an open-source processor core of 3,049 lines, the pipeline blamed the right change and line for all 15 "
+          "planted bugs, and the same local model fixed all 15 at the first attempt (8.8).",
+          "None of this has yet been run on a customer's design, a commercial simulator or a real compute farm. Section 9 "
           "lists what the results do not show."]),
       PageBreak()]
 
@@ -705,6 +707,41 @@ S += [H1("8. The evidence so far"),
       P("So the gap in bugs fixed is 26 against 22, not 26 against 13: most of the earlier gap was a model that would not stop "
         "deliberating. What the evidence still buys here is the last four bugs, no wrong proposals instead of fifteen, and under a "
         "third of the output. The blind figure is the best of three runs, which flatters it slightly."),
+      CondPageBreak(80 * mm), H2("8.8 On a real open-source design"),
+      P("Everything above runs on designs of a few hundred lines written for this project. To see what breaks on a real one, the "
+        "pipeline was pointed at <b>PicoRV32</b>, a widely used open-source RISC-V processor: 3,049 lines, eight modules, running real "
+        "programs. The nightly is 48 tests on 10 seeds each (45 instruction tests, two C programs and a full firmware image); the "
+        "seed changes the timing of the memory bus and of interrupts. A test takes about a second, a thousand times longer than on "
+        "the small designs."),
+      P("The processor's source was used unchanged. Its testbench had to be adapted (about 350 lines) so that it takes a test name "
+        "and a seed and reports errors in the form the pipeline reads. The pipeline itself needed four small changes, none of "
+        "them to the method: finding signals when several modules share one file, letting a simulation load program images, "
+        "tolerating garbage printed by a broken processor, and settings for how many simulations run at once."),
+      table([["Step", "Result on 15 planted bugs"],
+             ["Stages 0 to 2", "All 15: farm failures set aside, the right change blamed, the right line ranked first (once among "
+              "seven changed places). 4 to 12 minutes each; about an hour for each of the 3 bugs that fail every job."],
+             ["Stage 3, hand-written fix", "All 15 accepted and correct on 480 unseen jobs. Checking a design fix takes about 4 "
+              "minutes; a testbench fix 30 to 40, nearly all of it the planted-bug check."],
+             ["Stage 3, Qwen 4 on this machine", "All 15 fixed at the first attempt, all correct on the unseen jobs, no wrong "
+              "proposals. 3.0 hours of model time; nothing left the machine."],
+             ["Stage 3, Claude", "Not run on these bugs."]],
+            [50 * mm, 120 * mm]),
+      Spacer(1, 6),
+      P("What the real design showed that the small ones could not:"),
+      bullets(["<b>Reading, not writing, is now the cost.</b> The whole design is sent with every request: about 39,000 tokens, "
+               "more than the window the local model used before, so the window was doubled. A bug takes 7 to 26 minutes of "
+               "model time, almost all spent reading. A design ten times larger will not fit at all; the request must be cut "
+               "down to the modules around the suspect line, which is not built.",
+               "<b>Bugs in a processor fail on every seed.</b> A search over 233 one-word changes found none that failed on some "
+               "seeds only without also breaking nearly everything. Varying bus timing does not make such bugs intermittent.",
+               "<b>Some bugs are invisible.</b> Four of the first candidate bugs failed no test. The pipeline cannot triage what "
+               "the tests do not catch.",
+               "<b>A testbench bug can change the design's behaviour.</b> On the small designs, 'no design signal differs' "
+               "marked a checker bug. Here a bug in the testbench's memory changes 189 of 421 design signals.",
+               "<b>The planted-bug check is the expensive one.</b> At the earlier settings it would take hours per fix; it was cut "
+               "to 32 planted bugs on two seeds per test."]),
+      P("This is still a kind test: one bug per history, bugs planted by the project, and the model is shown the culprit change. "
+        "It shows the method and a local model carry over to a real core of this size, not how they do on a customer's block."),
       PageBreak()]
 
 # ---------------- 9
@@ -712,8 +749,11 @@ S += [H1("9. What this does not show yet"),
       P("The results are encouraging but come from a setting built to be tractable. These are the gaps, roughly in order "
         "of importance."),
       table([["Gap", "Why it matters"],
-             ["Synthetic designs only", "Both designs and all bugs were written for this project, by the same author who wrote the "
-              "checks. Real designs are orders of magnitude larger, and real bugs were not designed to be findable."],
+             ["Planted bugs, small designs", "Every bug was planted for this project, by the same author who wrote the "
+              "checks. The one real design is a 3,049-line open-source core; production blocks are orders of magnitude larger, "
+              "and real bugs were not designed to be findable."],
+             ["The whole design is sent to the model", "It fits for PicoRV32 only with a doubled window. Larger designs need the "
+              "request cut down to the relevant modules. Not built."],
              ["The model is handed the culprit", "Stage 3 starts with the exact commit and ranked lines. That is the point of the "
               "pipeline, but it also makes the fix step easier than open-ended debugging: without it Qwen 4 fixed 22 of 26, and only with a second turn that forces an answer (8.7)."],
              ["The benchmark does not separate the models", "Claude and the larger local model both fix all 26 bugs and resolve "
@@ -734,7 +774,7 @@ S += [H1("9. What this does not show yet"),
               "at it. One trap bug is built this way: a deeper FIFO exposes an old pointer-width bug elsewhere. The larger model fixed it; the smaller did not."],
              ["Passing simulation is not sign-off", "An accepted fix is consistent with the jobs that were run. It says nothing "
               "about timing, area, power or behaviour the tests do not exercise. A human review remains essential."],
-             ["Tests use stand-ins for the model", "75 automated tests cover triage, the fix loop, the router, the gate's rules, the benchmark's scoring, "
+             ["Tests use stand-ins for the model", "79 automated tests cover triage, the fix loop, the router, the gate's rules, the benchmark's scoring, "
               "the trace page and the model clients. The clients are tested against a fake server, so a change in a real "
               "server's behaviour would show only in a real run."],
              ["Open-source simulator, fake farm", "Icarus Verilog instead of a commercial simulator; farm failures are injected by "
@@ -751,6 +791,8 @@ S += [H1("10. What comes next"),
               "so more models and settings can be compared."],
              ["Give the router more history", "The router exists, but its track-record rule needs far more than 26 bugs before "
               "it can skip a model safely."],
+             ["Claude on the PicoRV32 bugs, and harder ones", "The frontier baseline on the real core, and bugs there that need the "
+              "design understood, not only the changed line read."],
              ["A pilot on a real design", "A slice of a real block with its own testbench and history, run against a commercial "
               "simulator: the first measurement that means something outside this project."],
              ["Head-to-head on held-out tasks", "Compare the tiered pipeline, with frontier models switched off, against the "
@@ -761,7 +803,7 @@ S += [H1("10. What comes next"),
           "Triage is a search for causes hidden behind misleading symptoms. The project's bet is that most of that search can "
           "be done by cheap, exact experiments (retry, bisect, compare waveforms), that a language model is useful for the "
           "one step that needs judgment (writing the fix), and that the model can be a small local one most of the time, "
-          "provided a simulation gate checks every fix before a human sees it. On synthetic designs the bet has held up. "
+          "provided a simulation gate checks every fix before a human sees it. On synthetic designs and one open-source core the bet has held up. "
           "Whether it holds on real designs is the next thing to find out."]),
       PageBreak()]
 

@@ -10,6 +10,7 @@ _lock = threading.Lock()
 _count = itertools.count(1)
 sims_run = 0
 SIM_TIMEOUT = int(os.environ.get("SIM_TIMEOUT", 120))   # seconds for one simulation
+THREADS = int(os.environ.get("SIM_THREADS", 8))         # simulations run side by side
 
 
 def rel(p):
@@ -55,13 +56,15 @@ def run_vvp(vvp_file, test, seed, dump=None, timeout=None):
     global sims_run
     if Path(vvp_file).stat().st_size == len(BROKEN):
         return "FATAL: this commit does not compile\n"
-    cmd = [tool("vvp"), "-n", str(vvp_file), f"+TEST={test}", f"+SEED={seed}"]
+    cmd = [tool("vvp"), "-n", str(Path(vvp_file).resolve()), f"+TEST={test}", f"+SEED={seed}"]
     if dump:
-        cmd.append(f"+DUMP={dump}")
+        cmd.append(f"+DUMP={Path(dump).resolve()}")
     with _lock:
         sims_run = next(_count)
     try:
-        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout or SIM_TIMEOUT).stdout
+        # run in the source tree, so a testbench can load files that sit beside it (firmware images)
+        return subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=timeout or SIM_TIMEOUT,
+                              cwd=Path(vvp_file).resolve().parent).stdout
     except subprocess.TimeoutExpired as e:      # a hang is a failure of that job, not of the stage
         out = e.stdout.decode(errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
         return out + f"FATAL: simulation did not finish within {timeout or SIM_TIMEOUT} s (killed)\n"
@@ -78,7 +81,7 @@ def run_jobs(vvp_file, jobs, flaky=(), tries=8, timeout=None):
             if passed(log):
                 break
         return log
-    with ThreadPoolExecutor(8) as ex:
+    with ThreadPoolExecutor(THREADS) as ex:
         return dict(zip(jobs, ex.map(one, jobs)))
 
 

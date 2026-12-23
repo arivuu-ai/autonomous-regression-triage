@@ -31,17 +31,38 @@ ROOT = HERE.parent
 OUT = Path(os.environ.get("BENCH_OUT", HERE / "build")).resolve()   # tests build into a scratch directory
 sys.path[:0] = [str(HERE), str(ROOT / "triage")]
 import scenarios as S
+import scenarios_pico as P
 
 SEEDS = 10                      # gate seeds 1..SEEDS
 HELD_OUT = range(101, 111)      # never shown to the gate
-ALL = S.SCENARIOS + S.HARD
+ALL = S.SCENARIOS + S.HARD + P.PICO
 BY_ID = {s["id"]: s for s in ALL}
 HARD = {s["id"] for s in S.HARD}
+PICO = {s["id"] for s in P.PICO}
+
+
+def design_of(sc):
+    """The source tree a scenario's history starts from."""
+    return ROOT / P.DESIGN if sc["id"] in PICO else HERE / "design"
+
+
+def benign_of(sc):
+    return P.BENIGN if sc["id"] in PICO else S.BENIGN
+
+
+def peers_of(sc):
+    """The single-bug scenarios on the same design."""
+    return P.PICO if sc["id"] in PICO else S.SCENARIOS
+
+
+# A design whose tests take seconds, not milliseconds: more simulations side by side, and the
+# testbench guard plants fewer bugs and runs each on two seeds of every test.
+PICO_ENV = dict(SIM_THREADS="16", TB_MUTANTS="32", TB_GUARD_SEEDS="2", TB_MUTANT_TIMEOUT="45", BENCH_MUTANT_SEEDS="3")
 
 
 def env_for(sid):
-    return dict(os.environ, TRIAGE_BUILD=str(OUT / sid), TRIAGE_SEEDS=str(SEEDS),
-                PATH=f"{ROOT / '.tools' / 'bin'}:{os.environ['PATH']}")
+    env = {**(PICO_ENV if sid in PICO else {}), **os.environ}       # anything set by the caller wins
+    return dict(env, TRIAGE_BUILD=str(OUT / sid), TRIAGE_SEEDS=str(SEEDS), PATH=f"{ROOT / '.tools' / 'bin'}:{os.environ['PATH']}")
 
 
 def stage(sid, *argv, check=True):
@@ -78,21 +99,22 @@ def plan(sc, n):
     commits are picked round-robin and skipped if they would collide."""
     if "history" in sc:
         commits = [dict(c) for c in sc["history"]]
-        assert applies(HERE / "design", commits + [dict(subject="reference fix", patches=ref_fix(sc))]), \
+        assert applies(design_of(sc), commits + [dict(subject="reference fix", patches=ref_fix(sc))]), \
             f"{sc['id']}: history or reference fix does not apply"
         return commits
     pre = [dict(c, before_good=True, kind="pre") for c in sc.get("pre", [])]
     bug = dict(subject=sc["subject"], author=sc["author"], patches=sc["patches"], kind="bug", bug=sc["id"])
     post = [dict(c, kind="post") for c in sc.get("post", [])]
     tail = [bug] + post + [dict(subject="reference fix", patches=ref_fix(sc))]
-    pool = [dict(b, kind="benign") for b in S.BENIGN[n % len(S.BENIGN):] + S.BENIGN[:n % len(S.BENIGN)]]
+    design, benign = design_of(sc), benign_of(sc)
+    pool = [dict(b, kind="benign") for b in benign[n % len(benign):] + benign[:n % len(benign)]]
     before, after = [], []
     for b in pool:
-        if len(before) < 2 and applies(HERE / "design", pre + before + [b] + tail):
+        if len(before) < 2 and applies(design, pre + before + [b] + tail):
             before.append(b)
-        elif len(after) < 2 and applies(HERE / "design", pre + before + [bug] + post + after + [b, tail[-1]]):
+        elif len(after) < 2 and applies(design, pre + before + [bug] + post + after + [b, tail[-1]]):
             after.append(b)
-    assert applies(HERE / "design", pre + before + tail), f"{sc['id']}: culprit or reference fix does not apply"
+    assert applies(design, pre + before + tail), f"{sc['id']}: culprit or reference fix does not apply"
     return pre + before + [bug] + post + after
 
 
@@ -101,7 +123,7 @@ def build_one(n_sc):
     n, sc = n_sc
     sid = sc["id"]
     try:
-        history.build(plan(sc, n), design=HERE / "design", build_dir=OUT / sid, quiet=True)
+        history.build(plan(sc, n), design=design_of(sc), build_dir=OUT / sid, quiet=True)
         stage(sid, "regress.py")
         stage(sid, "triage.py")
         r = stage(sid, str(HERE / "bench.py"), "_validate", sid)
@@ -114,7 +136,7 @@ def tree_logs(d, seeds):
     import regress, sim
     vvp = sim.compile_dir(d)
     jobs = [(t, s) for t in regress.TESTS for s in seeds]
-    with ThreadPoolExecutor(8) as ex:
+    with ThreadPoolExecutor(sim.THREADS) as ex:
         return dict(zip(jobs, ex.map(lambda ts: sim.run_vvp(vvp, *ts), jobs)))
 
 
@@ -297,17 +319,18 @@ def oracle(sid, tag):
         # Every RTL bug in the catalogue that applies is planted under both; the easy ones alone
         # do not reach every checker (a status-register checker made vacuous went unseen).
         differ, used, touched = [], 0, 0
+        seeds = range(1, 1 + int(os.environ.get("BENCH_MUTANT_SEEDS", SEEDS)))      # fewer where one nightly takes minutes
         tests = set(json.loads((sim.BUILD / "report" / "triage.json").read_text())["clusters"][0]["tests"])
-        for m in (s for s in S.SCENARIOS if s["kind"] != "tb"):
+        for m in (s for s in peers_of(sc) if s["kind"] != "tb"):
             try:
                 a, b = patched_head(f"mut.cand.{tag}", edits=edits), patched_head(f"mut.ref.{tag}", ref_fix(sc))
                 for t in (a, b):
                     history.apply_patches(t, m["patches"])
-                lb = tree_logs(b, regress_seeds())
+                lb = tree_logs(b, seeds)
             except (AssertionError, subprocess.CalledProcessError):
                 continue                    # this bug does not apply here, or not under the reference testbench
             try:
-                la = tree_logs(a, regress_seeds())
+                la = tree_logs(a, seeds)
             except subprocess.CalledProcessError:
                 differ.append(f"{m['id']}: the candidate testbench does not compile against this design")
                 continue
@@ -345,34 +368,30 @@ def end_to_end(sc, tag):
 
 
 # ------------------------------------------------------------------ report
-def report():
-    val = {v["id"]: v for v in json.loads((OUT / "validation.json").read_text())}
-    tags = sorted({p.name[6:-5] for s in S.SCENARIOS for p in (OUT / s["id"] / "report").glob("bench.*.json")})
-    res = {t: {s["id"]: json.loads(p.read_text()) for s in S.SCENARIOS
+def tables(scn, val, title=""):
+    """By class, cost, per bug and unsound fixes for one set of single-bug scenarios."""
+    tags = sorted({p.name[6:-5] for s in scn for p in (OUT / s["id"] / "report").glob("bench.*.json")})
+    res = {t: {s["id"]: json.loads(p.read_text()) for s in scn
                if (p := OUT / s["id"] / "report" / f"bench.{t}.json").exists()} for t in tags}
-    kinds = ["easy", "subtle", "noisy", "multifile", "trap", "tb"]
-    L = ["# Fix benchmark", "",
-         f"{len(S.SCENARIOS)} seeded bugs, one per commit history, {SEEDS} seeds x 25 tests = {SEEDS * 25} jobs per nightly. "
-         "A fix is *accepted* when the gate passes it (every failing job passes, no other job changes result). "
-         "It is *sound* when it also passes 250 held-out jobs the gate never ran and, for testbench fixes, "
-         "the repaired checker still catches the same known RTL bugs as the reference.", "",
-         "## By class", "",
+    kinds = [k for k in ["easy", "subtle", "noisy", "multifile", "trap", "tb"] if not title or any(s["kind"] == k for s in scn)]
+    L = [f"## {title}by class".replace("## by", "## By"), "",
          "| Class | Bugs | " + " | ".join(f"{t}: accepted / sound" for t in tags) + " |", "|---|---|" + "---|" * len(tags)]
     for k in kinds + ["all"]:
-        ids = [s["id"] for s in S.SCENARIOS if k in (s["kind"], "all") and s["id"] in val]
+        ids = [s["id"] for s in scn if k in (s["kind"], "all") and s["id"] in val]
         row = [f"{sum(res[t].get(i, {}).get('accepted', False) for i in ids)} / "
                f"{sum(res[t].get(i, {}).get('sound', False) for i in ids)}"
                + (f" (of {sum(i in res[t] for i in ids)} run)" if any(i not in res[t] for i in ids) else "") for t in tags]
         L.append(f"| {k} | {len(ids)} | " + " | ".join(row) + " |")
-    L += ["", "## Cost", "", "| Model | Attempts | First-attempt accepts | Tokens in / out | Model time |", "|---|---|---|---|---|"]
+    L += ["", f"## {title}cost".replace("## cost", "## Cost"), "",
+          "| Model | Attempts | First-attempt accepts | Tokens in / out | Model time |", "|---|---|---|---|---|"]
     for t in tags:
         r = res[t].values()
         L.append(f"| {t} | {sum(x['attempts'] for x in r)} | {sum(x['accepted'] and x['attempts'] == 1 for x in r)} | "
                  f"{sum(x.get('tokens_in', 0) for x in r)} / {sum(x.get('tokens_out', 0) for x in r)} | "
                  f"{sum(x.get('model_seconds', 0) for x in r)} s |")
-    L += ["", "## Per bug", "",
+    L += ["", f"## {title}per bug".replace("## per", "## Per"), "",
           "| Bug | Class | Failing jobs | Hunks | Plain revert | " + " | ".join(tags) + " |", "|---|---|---|---|---|" + "---|" * len(tags)]
-    for s in S.SCENARIOS:
+    for s in scn:
         v = val.get(s["id"])
         if not v:
             continue
@@ -388,9 +407,23 @@ def report():
         L.append(f"| {s['id']} | {s['kind']} | {v['failing']} | {v.get('hunks', '')} | {v.get('revert', '')} | " + " | ".join(cells) + " |")
     notes = [(t, i, x) for t in tags for i, x in res[t].items() if x["accepted"] and not x.get("sound")]
     if notes:
-        L += ["", "## Accepted by the gate but unsound", ""]
+        L += ["", f"## {title}accepted by the gate but unsound".replace("## accepted", "## Accepted"), ""]
         L += [f"- {t} / {i}: " + "; ".join(([f"fails held-out jobs {x['held_out_fails'][:4]}"] if x.get("held_out_fails") else [])
                                              + x.get("checker_weakened", [])) for t, i, x in notes]
+    return L
+
+
+def report():
+    val = {v["id"]: v for v in json.loads((OUT / "validation.json").read_text())}
+    L = ["# Fix benchmark", "",
+         f"{len(S.SCENARIOS)} seeded bugs, one per commit history, {SEEDS} seeds x 25 tests = {SEEDS * 25} jobs per nightly. "
+         "A fix is *accepted* when the gate passes it (every failing job passes, no other job changes result). "
+         "It is *sound* when it also passes 250 held-out jobs the gate never ran and, for testbench fixes, "
+         "the repaired checker still catches the same known RTL bugs as the reference.", ""] + tables(S.SCENARIOS, val)
+    if any(s["id"] in val for s in P.PICO):
+        L += ["", "# PicoRV32", "",
+              f"{len(P.PICO)} seeded bugs in an open-source RISC-V core ({P.DESIGN}): {SEEDS} seeds x 48 tests = {SEEDS * 48} jobs "
+              "per nightly, scored the same way with 480 held-out jobs.", ""] + tables(P.PICO, val, "PicoRV32: ")
     hard = [s for s in S.HARD if s["id"] in val]
     if hard:
         htags = sorted({p.name[6:-5] for s in hard for p in (OUT / s["id"] / "report").glob("bench.*.json")})
@@ -424,9 +457,10 @@ def main():
     ap.add_argument("--jobs", type=int, default=1, help="scenarios in parallel (keep 1 for a local model)")
     ap.add_argument("--redo", action="store_true")
     ap.add_argument("--hard", action="store_true", help="the harder cases instead of the 26 single-bug ones")
+    ap.add_argument("--pico", action="store_true", help="the bugs seeded in PicoRV32 instead")
     ap.add_argument("--blind", action="store_true", help="do not tell the model the culprit commit, its diff or the waveforms")
     a = ap.parse_args()
-    ids = [i.strip() for i in a.only.split(",")] if a.only else [s["id"] for s in (S.HARD if a.hard else S.SCENARIOS)]
+    ids = [i.strip() for i in a.only.split(",")] if a.only else [s["id"] for s in (S.HARD if a.hard else P.PICO if a.pico else S.SCENARIOS)]
     if a.cmd in ("build", "run") and (unknown := [i for i in ids if i not in BY_ID]):
         raise SystemExit(f"unknown scenario id(s): {', '.join(unknown)}")
     if a.cmd == "_validate":
@@ -456,7 +490,7 @@ def main():
         tag = a.tag or a.tier.split("@")[0].replace(":", "-").replace("/", "-") + ("-blind" if a.blind else "")
         val = {v["id"]: v for v in json.loads((OUT / "validation.json").read_text())}
         if unbuilt := [i for i in ids if i not in val]:
-            raise SystemExit(f"not built yet (run `bench.py build{' --hard' if a.hard else ''}` first): {', '.join(unbuilt)}")
+            raise SystemExit(f"not built yet (run `bench.py build{' --hard' if a.hard else ' --pico' if a.pico else ''}` first): {', '.join(unbuilt)}")
         ids = [i for i in ids if not val[i]["problems"]]
         with ThreadPoolExecutor(a.jobs) as ex:
             for x in ex.map(lambda i: run_one(i, a.tier, tag, a.redo, a.blind), ids):

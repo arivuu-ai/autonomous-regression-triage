@@ -89,7 +89,8 @@ MAX_ROUNDS = 4
 RATE_RUNS = 6          # runs per job when comparing how often a flaky test fails with and without a fix
 RATE_P = 0.001         # a fix is rejected if a rise that large would happen by chance less often than this
 MUTANTS = int(os.environ.get("TB_MUTANTS", 96))   # known bugs planted to check a testbench fix; 0 = off
-MUTANT_TIMEOUT = 10    # seconds; a planted bug can hang the design, and a hang is a caught bug
+MUTANT_TIMEOUT = int(os.environ.get("TB_MUTANT_TIMEOUT", 10))   # seconds; a planted bug can hang the design, and a hang is a caught bug
+GUARD_SEEDS = int(os.environ.get("TB_GUARD_SEEDS", 0))          # seeds per test the planted bugs are run on; 0 = every job
 POLICY, FRONTIER_OFF = None, False
 
 
@@ -306,7 +307,7 @@ def fail_count(vvp, test, cache=False):
         if cache and key in _base_rate:
             return _base_rate[key]
     jobs = [j for j in JOBS if j[0] == test] * RATE_RUNS
-    with ThreadPoolExecutor(8) as ex:
+    with ThreadPoolExecutor(sim.THREADS) as ex:
         got = sum(not sim.passed(l) for l in ex.map(lambda j: sim.run_vvp(vvp, *j), jobs)), len(jobs)
     if cache:
         with _rate_lock:
@@ -362,6 +363,13 @@ def mutate(d, site, name):
     return m
 
 
+def first_seeds(jobs, n):
+    """The first n jobs of each test, in order; all of them when n is 0. On a design with slow
+    tests the planted bugs are run on a few seeds of each test, not on every job."""
+    seen = {}
+    return [j for j in jobs if not n or seen.setdefault(j[0], []).append(j) or len(seen[j[0]]) <= n]
+
+
 def tb_guard(n, c, cluster_jobs, cand_dir, base_dir, base_pass):
     """A testbench fix passes the gate if the failing jobs pass and nothing else changes, which a
     checker that stopped checking also does. So plant small bugs in the design and require that
@@ -382,6 +390,7 @@ def tb_guard(n, c, cluster_jobs, cand_dir, base_dir, base_pass):
         ref = parent = None
     mine = [j for j in cluster_jobs if j[0] not in FLAKY]
     others = [j for j in JOBS if j not in set(cluster_jobs) and j[0] not in FLAKY and base_pass[j]]   # a job failing anyway catches nothing
+    mine, others = first_seeds(mine, GUARD_SEEDS), first_seeds(others, GUARD_SEEDS)
     sites = mutation_sites(cand_dir)
     lost, used = [], 0
     for site in sites[::max(1, len(sites) // MUTANTS)][:MUTANTS]:

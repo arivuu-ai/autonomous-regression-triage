@@ -28,7 +28,7 @@ def main():
     def causes(job):
         _, t, s = job
         return {b for b, vvp in variants.items() if not sim.passed(sim.run_vvp(vvp, t, s))}
-    with ThreadPoolExecutor(8) as ex:
+    with ThreadPoolExecutor(sim.THREADS) as ex:
         cause_sets = list(ex.map(causes, jobs))
 
     right = multi = 0
